@@ -20,22 +20,24 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/pages\/performance\/disk_details/, ["disk-details-layout", "disk-details-held", "disk-counters-unavailable"]],
   [/^src-gpui\/src\/frontend\/pages\/performance/, ["performance-menus", "cpu-cores", "device-order", "gpu-low-power"]],
   [/^src-gpui\/src\/frontend\/(charts|gpu_usage|hundred)|^crates\/argus-view-logic\/src\/gpu_usage\.rs$/, ["performance-menus", "cpu-cores", "gpu-low-power", "desk-live"]],
-  [/^src-gpui\/src\/frontend\/pages\/(settings|section_rail)\.rs$/, ["section-rail", "service-damaged", "hardware-acceleration", "history-settings"]],
+  [/^src-gpui\/src\/frontend\/pages\/(settings\/|section_rail\.rs$)/, ["section-rail", "service-damaged", "hardware-acceleration", "history-settings"]],
+  [/^src-gpui\/src\/frontend\/pages\/settings\/data\.rs$/, ["byte-units"]],
   [/^src-gpui\/src\/frontend\/pages\/components\.rs$/, ["tray-icon", "monitor-metrics", "section-rail", "tray-flyouts"]],
   [/^src-gpui\/src\/frontend\/pages\/vitals\.rs$/, ["vitals-visibility"]],
-  [/^src-gpui\/src\/frontend\/pages\/details/, ["process-copy", "process-facts", "process-counters", "power-columns"]],
+  [/^src-gpui\/src\/frontend\/pages\/details/, ["process-copy", "process-facts", "process-counters", "power-columns", "process-selection"]],
+  [/^src-gpui\/src\/frontend\/picks\.rs$|^crates\/argus-view-logic\/src\/selection\.rs$/, ["process-selection"]],
   [/^src-gpui\/src\/frontend\/(tables|plain)/, ["table-rows", "column-widths", "column-widths-stable", "process-groups"]],
   [/^src-gpui\/src\/frontend\/tables\/touch\.rs$/, ["touch-input"]],
   [/^src-gpui\/src\/frontend\/tables\/export\.rs$|^src-gpui\/src\/frontend\/list_copy\.rs$/, ["table-csv", "process-copy"]],
   [/^src-gpui\/src\/frontend\/columns|^crates\/argus-view-logic\/src\/columns\.rs$/, ["list-columns", "column-drag", "process-facts", "process-counters", "power-columns", "header-menu", "process-no-gpu"]],
-  [/^src-gpui\/src\/frontend\/menus\.rs$/, ["header-menu", "performance-menus", "history-menus", "process-tree"]],
+  [/^src-gpui\/src\/frontend\/menus\.rs$/, ["header-menu", "performance-menus", "history-menus", "process-tree", "process-dump"]],
   [/^src-gpui\/src\/frontend\/(lists|collation|type_search)\.rs$|^crates\/argus-view-logic\/src\/collation\.rs$/, ["process-tree", "process-groups", "process-order-held", "process-visibility"]],
   [/^src-gpui\/src\/frontend\/(users|visibility)\.rs$|^crates\/argus-view-logic\/src\/visibility\.rs$/, ["process-users", "process-visibility"]],
-  [/^src-gpui\/src\/frontend\/(monitors|tray\/monitor)|^src-gpui\/src\/shell\/(desk|taskbar|taskbar_draw|displays)\.rs$|^crates\/argus-view-logic\/src\/taskbar_layout\.rs$/,["monitors", "monitor-display", "monitor-order", "monitor-metrics", "desk-looks", "desk-start", "desk-live"]],
+  [/^src-gpui\/src\/frontend\/(monitors|tray\/monitor)|^src-gpui\/src\/shell\/(desk|taskbar|taskbar_draw|displays)\.rs$|^crates\/argus-view-logic\/src\/taskbar_layout(\.rs$|\/)/,["monitors", "monitor-display", "monitor-order", "monitor-metrics", "monitor-vertical","desk-looks", "desk-start", "desk-live"]],
   [/^src-gpui\/src\/frontend\/tray|^src-gpui\/src\/shell\/tray/, ["tray-flyouts", "tray-reopen", "tray-page", "tray-icon"]],
   [/^src-gpui\/src\/frontend\/caption\.rs$/, ["caption-buttons"]],
   [/^src-gpui\/src\/frontend\/dialogs\/file_lock\.rs$/, ["file-lock-layout"]],
-  [/^src-gpui\/src\/frontend\/dialogs\/process_actions\.rs$/, ["process-suspend", "criticality-unknown"]],
+  [/^src-gpui\/src\/frontend\/dialogs\/process_actions\.rs$/, ["process-suspend", "criticality-unknown", "process-dump"]],
   [/^src-gpui\/src\/frontend\/dialogs\/service_actions\.rs$/, ["delete-entries"]],
   [/^src-gpui\/src\/frontend\/leaks\.rs$/, ["leak-alerts"]],
   [/^src-gpui\/src\/frontend\/star\.rs$/, ["star-reminder"]],
@@ -47,9 +49,9 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/motion\.rs$|^src-gpui\/src\/window_motion/, ["window-motion", "vitals-visibility", "tray-reopen"]],
   [/^src-gpui\/src\/frontend\/(theme|appearance|assets)\.rs$/, ["localization", "backdrop-fallback", "caption-buttons"]],
   [/^src-gpui\/src\/frontend\/units\.rs$/, ["byte-units", "column-widths", "monitor-metrics", "vitals-visibility"]],
-  [/^src-gpui\/src\/frontend\.rs$|^src-gpui\/src\/frontend\/(layout|pages|widgets|inline)\.rs$/, ["localization", "status-rate"]],
+  [/^src-gpui\/src\/frontend\.rs$|^src-gpui\/src\/frontend\/(layout|pages|widgets|inline)\.rs$/, ["localization", "status-rate", "nav-icons"]],
   [/^src-gpui\/src\/(window_state|platform\/)/, ["window-maximized-restore", "window-restore"]],
-  [/^src-gpui\/src\/frontend\/backend\.rs$/, ["localization", "process-order-held"]],
+  [/^src-gpui\/src\/frontend\/backend\.rs$/, ["localization", "process-order-held", "nav-icons"]],
   // The rest of the interface's logic outside GPUI, as for a frontend file
   // no rule names.
   [/^crates\/argus-view-logic\/src\/(model|prefs)[/.]/, ["localization"]],
@@ -85,6 +87,11 @@ export function stepFilesFor(path) {
 
 const isRust = (path) => /\.rs$|(^|\/)Cargo\.toml$|^Cargo\.lock$|(^|\/)build\.rs$/.test(path);
 
+/** The documentation check itself (`pnpm docs:lint`): a change here lints every document. */
+const DOCS_LINT = /^scripts\/docs-lint\.mjs$|^scripts\/lib\/docs-lint\/|^\.markdownlint-cli2\.jsonc$|^\.autocorrectrc$|^\.autocorrectignore$/;
+/** Markdown the documentation check reads: not the agents' rules or the changelog. */
+const isDocument = (path) => /\.md$/.test(path) && !/(^|\/)AGENTS\.md$/.test(path) && !/^changelog\//.test(path);
+
 /**
  * The checks for `files` (paths relative to the repository, forward slashes),
  * in the order to run them: cheap and broad first. `dependents` maps a
@@ -103,6 +110,11 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
 
   const biome = why((f) => /^(locales|resources)\//.test(f));
   add("biome", "pnpm", ["lint"], biome);
+  // The changed documents, or all of them when the check itself changed.
+  const documents = why(isDocument);
+  const docsLint = why((f) => DOCS_LINT.test(f));
+  if (docsLint.length) add("docs lint", "pnpm", ["docs:lint"], [...docsLint, ...documents]);
+  else add("docs lint", "pnpm", ["docs:lint", ...documents], documents);
   add("translations", "pnpm", ["i18n"], why((f) => /^locales\//.test(f) || f === "scripts/i18n.mjs" || f === "resources/locales.json"));
   add(
     "generated adapters",
@@ -110,7 +122,7 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
     ["check:generated"],
     why((f) => ["src-gpui/src/commands.rs", "src-gpui/src/dispatch.rs", "scripts/native-dispatch.mjs"].includes(f)),
   );
-  const scripts = why((f) => /^scripts\/.*\.(mjs|ts)$/.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures)\//.test(f));
+  const scripts = why((f) => /^scripts\/.*\.(mjs|ts)$/.test(f) || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures)\//.test(f));
   for (const file of scripts.filter((f) => /^scripts\/.*\.mjs$/.test(f))) add(`syntax ${file}`, "node", ["--check", file], [file]);
   add("script tests", "pnpm", ["test"], scripts);
   add("website", "pnpm", ["site:check"], why((f) => /^website\//.test(f)));
@@ -143,8 +155,8 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
   }
   const windowsVendor = why((f) => /^vendor\/gpui-pre-windows\/.*\.rs$/.test(f));
   add("gpui-pre-windows tests", "cargo", ["test", "--locked", "-p", "gpui-pre-windows", "--lib", ...RUST_TARGET], windowsVendor);
-  // The notices list the crates linked into argus.exe and the vendored code.
-  add("third-party notices", "node", ["scripts/notices.mjs", "--check"], why((f) => /(^|\/)Cargo\.toml$|^Cargo\.lock$|^vendor\/[^/]+\/LICENSE/.test(f)));
+  // The notices list the crates linked into argus.exe, the vendored code and bundled assets.
+  add("third-party notices", "node", ["scripts/notices.mjs", "--check"], why((f) => /(^|\/)Cargo\.toml$|^Cargo\.lock$|^vendor\/[^/]+\/LICENSE|^resources\/tray\/runner\//.test(f)));
 
   // Interface: a development build, the probe if its source changed, then
   // the step files the changes call for.

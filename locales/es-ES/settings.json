@@ -84,6 +84,7 @@
     "inputHint": "Los atajos de la ventana no afectan a otras aplicaciones. Los atajos para finalizar procesos no se activan en campos de texto, diálogos ni menús.",
     "disabled": "No habilitado",
     "navigation": "Cambiar de página",
+    "cyclePages": "Página siguiente / anterior",
     "pauseTitle": "Pausar mientras se mantiene pulsado",
     "searchTitle": "Buscar procesos",
     "search": "Ir a búsqueda de procesos. La tecla / también funciona cuando no se escribe y, en la página Procesos, al escribir una letra o un dígito se inicia una búsqueda.",
@@ -96,6 +97,10 @@
     "select": "Seleccione el elemento anterior/siguiente",
     "page": "Seleccione una página arriba/abajo",
     "ends": "Seleccione el primer/último elemento",
+    "selectRange": "Procesos: ampliar la selección hacia arriba/abajo",
+    "selectAll": "Procesos: seleccionar todo",
+    "pickRow": "Procesos: añadir el elemento a la selección o quitarlo",
+    "pickRange": "Procesos: seleccionar todos los elementos desde el último en el que se hizo clic hasta este",
     "expand": "Procesos: contraer/expandir un grupo o categoría, o seleccionar un padre/hijo",
     "details": "Procesos: abrir detalles",
     "copyName": "Copiar el nombre de la selección",
@@ -128,6 +133,8 @@
       "wheelText": "Ampliar o reducir el intervalo; al mostrar lo más reciente, el borde derecho se mantiene",
       "shiftWheel": "Mayús + rueda",
       "shiftWheelText": "Desplazar el intervalo y pausar la actualización",
+      "ctrlClick": "Ctrl + clic",
+      "shiftClick": "Mayús + clic",
       "double": "Doble clic en el gráfico",
       "doubleText": "Mostrar todo el intervalo",
       "navigator": "Arrastrar el navegador",
@@ -226,6 +233,7 @@
       "notice": "El servicio privilegiado está dañado y no puede iniciarse. Consulte Configuración → Permisos.",
       "view": "Ver"
     },
+    "stopped": "El servicio privilegiado se detuvo; las lecturas de los sensores del kernel no están disponibles. Vuelva a iniciarlo en Configuración → Permisos.",
     "deletePending": "El servicio se ha desinstalado. Windows completa la eliminación cuando se cierran los programas que lo muestran, como la consola Servicios; actualice el estado para comprobarlo. Reiniciar Windows también la completa.",
     "repair": {
       "title": "¿Reparar el servicio privilegiado?",
@@ -283,6 +291,14 @@
       "title": "Aceleración por hardware",
       "desc": "Al desactivarla, la CPU dibuja la interfaz en lugar de la GPU y el uso de CPU aumenta.",
       "error": "No se pudo cambiar la aceleración por hardware: {error}"
+    },
+    "gpu": {
+      "title": "GPU de renderizado",
+      "desc": "Elige qué GPU dibuja la interfaz con la aceleración por hardware activada. Sigue la selección del sistema de forma predeterminada y usa otra GPU disponible si la GPU elegida no está disponible.",
+      "auto": "Automático",
+      "numbered": "{name} #{index}",
+      "unavailable": "{name} (no disponible)",
+      "error": "No se pudo cambiar la GPU de renderizado: {error}"
     }
   },
   "data": {
@@ -540,6 +556,10 @@
     "star": {
       "title": "Recordatorio de estrella",
       "desc": "Muestra una vez al día una tarjeta en la esquina inferior derecha de la ventana que invita a dar una estrella en GitHub."
+    },
+    "notify": {
+      "title": "Notificar las nuevas versiones",
+      "desc": "Mientras la ventana está oculta en la bandeja o no está en primer plano, una notificación de Windows avisa de las nuevas versiones. Haga clic en ella para ver las novedades. Si se desactiva, solo la ventana muestra el aviso."
     }
   },
   "about": {

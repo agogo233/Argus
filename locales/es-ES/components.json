@@ -8,11 +8,12 @@
   "tray": {
     "icon": {
       "title": "Icono de la bandeja",
-      "desc": "Tendencia muestra las últimas muestras de CPU en columnas, Proporción ilumina una cuadrícula de puntos según el uso actual y Cifra muestra el porcentaje. A partir del 80 % se vuelven ámbar.",
+      "desc": "Tendencia muestra las últimas muestras de CPU en columnas, Proporción ilumina una cuadrícula de puntos según el uso actual y Cifra muestra el porcentaje; las tres se vuelven ámbar a partir del 80 %. Corredor mueve el gato al ritmo del uso de CPU y lo colorea según el uso de memoria: ámbar a partir del 70 % y rojo a partir del 90 %.",
       "logo": "Icono de la aplicación",
       "load": "Tendencia",
       "share": "Proporción",
-      "number": "Cifra"
+      "number": "Cifra",
+      "runner": "Corredor"
     },
     "card": {
       "title": "Tarjeta al pasar el puntero",
@@ -208,7 +209,7 @@
     "desc": "Muestra las lecturas elegidas en la barra de tareas. Un clic muestra u oculta la ventana; un clic derecho abre un panel para cambiar el estilo y las lecturas mostradas.",
     "place": {
       "title": "Posición",
-      "desc": "«Lado izquierdo» solo se aplica a la barra de tareas de Windows 11 con los botones centrados. En otros casos, el monitor aparece junto a la bandeja.",
+      "desc": "«Lado izquierdo» solo se aplica a la barra de tareas de Windows 11 con los botones centrados; en una barra de tareas vertical, corresponde a la parte superior. En otros casos, el monitor aparece junto a la bandeja.",
       "tray": "Junto a la bandeja",
       "start": "Lado izquierdo"
     },
@@ -231,6 +232,29 @@
     "panel": {
       "settings": "Configuración de componentes…",
       "hide": "Desactivar el monitor en la barra de tareas"
+    },
+    "rows": {
+      "title": "Filas",
+      "desc": "Dispone las etiquetas en dos filas o una en una barra de tareas horizontal; una barra baja siempre muestra una.",
+      "two": "Dos filas",
+      "one": "Una fila"
+    },
+    "color": {
+      "title": "Color de los valores",
+      "desc": "En Etiquetas, los valores usan el color del texto de la barra de forma predeterminada o el color de cada dispositivo; los valores altos siguen en ámbar.",
+      "ink": "Un color",
+      "tone": "Color"
+    },
+    "size": {
+      "title": "Tamaño del texto",
+      "desc": "Tamaño del texto, las tarjetas de curva y las cápsulas en la barra de tareas, en los cuatro estilos.",
+      "small": "Pequeño",
+      "medium": "Mediano",
+      "large": "Grande"
+    },
+    "opacity": {
+      "title": "Opacidad",
+      "desc": "Opacidad del texto y las tarjetas del monitor; la ventana no dibuja fondo, así que la barra de tareas siempre se ve detrás."
     }
   },
   "planned": {

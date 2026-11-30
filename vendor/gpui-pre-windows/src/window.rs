@@ -33,6 +33,9 @@ use crate::frame_clock::{FrameDemand, FrameWake};
 use crate::*;
 use gpui::*;
 
+#[path = "task_dialog.rs"]
+mod task_dialog;
+
 pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
 
 impl std::ops::Deref for WindowsWindow {
@@ -770,6 +773,13 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
+        // Argus patch: windows that leave the system's pointer out do not
+        // read it either (`windows_system_pointer_ignored`): the window
+        // refreshes its pointer from here when it is created, moved to
+        // another scale or resized, and the real cursor would hover it.
+        if gpui::windows_system_pointer_ignored() {
+            return point(px(-1.), px(-1.));
+        }
         let scale_factor = self.scale_factor();
         let point = unsafe {
             let mut point: POINT = std::mem::zeroed();
@@ -867,8 +877,8 @@ impl PlatformWindow for WindowsWindow {
 
                     config.pfCallback = Some(crate::dialog::task_dialog_callback);
                     config.lpCallbackData = button_id_map.contains(&IDCANCEL.0) as isize;
-                    let mut res = std::mem::zeroed();
-                    TaskDialogIndirect(&config, Some(&mut res), None, None)
+                    let mut res = 0;
+                    task_dialog::task_dialog_indirect(&config, &mut res)
                         .context("unable to create task dialog")?;
                     Ok(button_id_map.iter().position(|&button_id| button_id == res))
                 }
@@ -1171,6 +1181,10 @@ impl PlatformWindow for WindowsWindow {
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.state.renderer.borrow().gpu_specs().log_err()
+    }
+
+    fn windows_graphics_adapter(&self) -> Option<gpui::WindowsAdapterTarget> {
+        self.state.renderer.borrow().adapter_target()
     }
 
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {

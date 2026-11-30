@@ -1,6 +1,6 @@
 // An isolated, non-activated test window driven by a steps file: captures,
 // recordings, contact sheets and checked inspections. Usage and step kinds:
-// docs/development/gpui.md#截图与录制.
+// docs/development/gpui/verification.md#截图与录制.
 //
 //   node scripts/ui-shots.mjs <label> <steps.json> [--live | --fixture PATH]
 //     [--release | --executable PATH] [--probe PATH] [--width W --height H]
@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 import { cleanupTestProfile, panics, testDirectories } from "./lib/owned-test.mjs";
-import { INSPECTIONS, aboutOf, parseSteps, pickFrames, runOptions, runSeconds, settles, summary, unmet, unwanted } from "./lib/ui-shots.mjs";
+import { INSPECTIONS, aboutOf, parseSteps, pickFrames, runOptions, runSeconds, settles, summary, unlike, unmet, unwanted } from "./lib/ui-shots.mjs";
 import { windowProbe } from "./lib/window-probe.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -141,6 +141,8 @@ const settle = async (name, within = 5000) => {
 };
 
 const results = [];
+// The inspections so far by label, for the values later steps must share (`expectSame`).
+const inspected = new Map();
 const failures = [];
 const logs = [];
 try {
@@ -169,7 +171,12 @@ try {
       send({ [control]: step.label });
       const event = await pending;
       result.inspect = event;
-      const missed = [...(step.expect ? unmet(event, step.expect) : []), ...(step.expectNot ? unwanted(event, step.expectNot) : [])];
+      inspected.set(step.label, event);
+      const missed = [
+        ...(step.expect ? unmet(event, step.expect) : []),
+        ...(step.expectNot ? unwanted(event, step.expectNot) : []),
+        ...(step.expectSame ? unlike(event, step.expectSame, inspected) : []),
+      ];
       for (const message of missed) failures.push(`step ${index + 1} (${step.label}): ${message}`);
       console.log(`inspect ${step.label}: ${missed.length ? `${missed.length} unmet` : "ok"}`);
     }
@@ -214,7 +221,7 @@ try {
   child.stdin.write("stop\n");
   for (let i = 0; i < 400 && !exited; i++) await sleep(50);
   if (!exited) child.kill();
-  // `inspections` and `captures` first: what a reader looks up by name (docs/development/gpui.md).
+  // `inspections` and `captures` first: what a reader looks up by name (docs/development/gpui/verification.md#输出与结果).
   const record = { identifier, live, ...summary(steps, results), unsettled, results, failures, events, stderr: error, exitCode };
   writeFileSync(join(output, "results.json"), JSON.stringify(record, null, 2));
   if (exited) logs.push(...cleanupTestProfile(identifier, { logs: resolve(output, "logs") }));

@@ -323,6 +323,12 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Rows picked together: the action takes all of them.
+        if self.page == "processes" && self.picking() {
+            let args = Self::selection_args(&self.picked_rows());
+            self.open_dialog(kind, args, window, cx);
+            return;
+        }
         if let Some(row) = self
             .selected
             .get(&self.page)
@@ -428,6 +434,11 @@ impl Desktop {
                 self.add_rule_for(&name, window, cx);
                 return;
             }
+            // Task Manager writes a dump without asking.
+            "dump" => {
+                self.create_dump(&args, window, cx);
+                return;
+            }
             "hotkey" => {
                 self.preference("settingsSection", json!("hotkey"), window, cx);
                 self.begin_hotkey(window, cx);
@@ -461,7 +472,25 @@ impl Desktop {
             _ => {}
         }
         let count = members.len();
+        // Rows picked together: the texts speak of the selection and name
+        // its rows (`picks`).
+        let picked = args["picked"].as_u64().is_some();
         let (title, body, ask) = match kind {
+            "end" if picked => (
+                tr!("actions.selection.end.title", count = count),
+                tr!("actions.selection.end.body", names = name),
+                Some((label("actions.endAll"), true)),
+            ),
+            "suspend" if picked => (
+                tr!("actions.selection.suspend.title", count = count),
+                tr!("actions.selection.suspend.body", names = name),
+                Some((label("actions.suspend.confirm"), true)),
+            ),
+            "priority" if picked => (
+                tr!("actions.selection.priority.confirmTitle", count = count),
+                label("actions.priority.confirmBody"),
+                Some((label("actions.priority.confirm"), true)),
+            ),
             "end" => {
                 let group = count > 1;
                 (
@@ -511,6 +540,16 @@ impl Desktop {
                 label("tasks.explorer.title"),
                 label("tasks.explorer.confirm"),
                 Some((label("tasks.explorer.restart"), false)),
+            ),
+            // Task Manager warns before attaching, too.
+            "debug" => (
+                tr!("actions.debug.title", name = name),
+                tr!(
+                    "actions.debug.body",
+                    pid = args["pid"],
+                    debugger = text(&args, "debugger")
+                ),
+                Some((label("processes.menu.debug"), false)),
             ),
             "signOut" => (
                 tr!("processes.user.signOut.title", name = name),
@@ -1500,6 +1539,11 @@ impl Desktop {
                 self.sign_out_user(args.clone(), window, cx);
                 return;
             }
+            "debug" => {
+                self.close_overlay(window, cx);
+                self.request("debug_process", args.clone(), None, window, cx);
+                return;
+            }
             "end" | "endTree" | "priority" | "suspend" => {
                 self.close_overlay(window, cx);
                 self.process_batch(&modal.kind, args, window, cx);
@@ -1783,6 +1827,16 @@ impl Desktop {
                 self.notify_toast(ToastKind::Success, label("tasks.started"));
             }
             "sign_out_user" => self.signed_out(None),
+            "create_dump" => self.dump_finished(args, Ok(value)),
+            "debug_process" => self.notify_toast_for(
+                ToastKind::Success,
+                tr!(
+                    "actions.debug.started",
+                    name = text(args, "name"),
+                    debugger = text(args, "debugger")
+                ),
+                2500,
+            ),
             "restart_explorer" => {
                 let from_lockers = self.ui.errors.contains_key("explorerLocker");
                 self.explorer_finished(None);
@@ -1868,6 +1922,11 @@ impl Desktop {
                 }
             }
             "restart_explorer" => self.explorer_finished(Some(error)),
+            "create_dump" => self.dump_finished(args, Err(error)),
+            "debug_process" => {
+                let message = self.single_error("debug", command, args, error);
+                self.notify_toast_for(ToastKind::Error, message, 8000);
+            }
             "sign_out_user" => self.signed_out(Some((error, &message))),
             "open_user_accounts" => {
                 self.notify_toast(ToastKind::Error, label("processes.user.manageFailed"));

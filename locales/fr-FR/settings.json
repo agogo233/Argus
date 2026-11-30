@@ -84,6 +84,7 @@
     "inputHint": "Les raccourcis intégrés à l’application n’affectent pas les autres applications. Les raccourcis de fin de processus sont inactifs dans les champs de texte, les boîtes de dialogue et les menus.",
     "disabled": "Non activé",
     "navigation": "Changer de page",
+    "cyclePages": "Page suivante / précédente",
     "pauseTitle": "Suspendre pendant l’appui",
     "searchTitle": "Rechercher des processus",
     "search": "Accédez à la recherche de processus. La touche / fonctionne également lorsque vous ne tapez pas, et sur la page Processus, la saisie d’une lettre ou d’un chiffre lance une recherche.",
@@ -96,6 +97,10 @@
     "select": "Sélectionnez l’élément précédent/suivant",
     "page": "Sélectionnez une page vers le haut/vers le bas",
     "ends": "Sélectionnez le premier/dernier élément",
+    "selectRange": "Processus : étendre la sélection vers le haut/le bas",
+    "selectAll": "Processus : tout sélectionner",
+    "pickRow": "Processus : ajouter l’élément à la sélection ou l’en retirer",
+    "pickRange": "Processus : sélectionner tous les éléments depuis le dernier élément cliqué jusqu’à celui-ci",
     "expand": "Processus : réduire/développer un groupe ou une catégorie, ou sélectionner un parent/enfant",
     "details": "Processus : ouvrir les détails",
     "copyName": "Copier le nom de la sélection",
@@ -128,6 +133,8 @@
       "wheelText": "Zoomer sur la plage ; en suivant les dernières mesures, le bord droit reste en place",
       "shiftWheel": "Maj + molette",
       "shiftWheelText": "Faire défiler la plage et suspendre la mise à jour",
+      "ctrlClick": "Ctrl + clic",
+      "shiftClick": "Maj + clic",
       "double": "Double-clic sur le graphique",
       "doubleText": "Afficher toute la plage",
       "navigator": "Faire glisser le navigateur",
@@ -226,6 +233,7 @@
       "notice": "Le service privilégié est endommagé et ne peut pas démarrer. Consultez Paramètres → Autorisations.",
       "view": "Voir"
     },
+    "stopped": "Le service privilégié s’est arrêté ; les mesures des capteurs du noyau sont indisponibles. Redémarrez-le dans Paramètres → Autorisations.",
     "deletePending": "Le service a été désinstallé. Windows termine la suppression une fois fermés les programmes qui l’affichent, comme la console Services ; actualisez l’état pour vérifier. Un redémarrage de Windows la termine également.",
     "repair": {
       "title": "Réparer le service privilégié ?",
@@ -283,6 +291,14 @@
       "title": "Accélération matérielle",
       "desc": "Une fois l’option désactivée, le CPU dessine l’interface à la place du GPU et son utilisation augmente.",
       "error": "Impossible de changer l’accélération matérielle : {error}"
+    },
+    "gpu": {
+      "title": "GPU de rendu",
+      "desc": "Choisissez le GPU qui dessine l’interface lorsque l’accélération matérielle est activée. Suit le choix du système par défaut et bascule sur un autre GPU disponible si le GPU choisi est indisponible.",
+      "auto": "Automatique",
+      "numbered": "{name} #{index}",
+      "unavailable": "{name} (indisponible)",
+      "error": "Impossible de changer le GPU de rendu : {error}"
     }
   },
   "data": {
@@ -540,6 +556,10 @@
     "star": {
       "title": "Rappel d’étoile",
       "desc": "Affiche une fois par jour, en bas à droite de la fenêtre, une carte invitant à attribuer une étoile sur GitHub."
+    },
+    "notify": {
+      "title": "Signaler les nouvelles versions",
+      "desc": "Lorsque la fenêtre est masquée dans la zone de notification ou n’est pas au premier plan, une notification Windows signale les nouvelles versions. Cliquez dessus pour voir les nouveautés. Désactivé, seule la fenêtre affiche l’avis."
     }
   },
   "about": {

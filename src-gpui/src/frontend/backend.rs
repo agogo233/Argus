@@ -1,4 +1,23 @@
 use super::*;
+
+/// The reads the pages repeat to keep external state current (`poll_page`
+/// and the like), as opposed to what an action or a control asks for.
+fn polled(command: &str) -> bool {
+    matches!(
+        command,
+        "desktop_shell"
+            | "registered_debugger"
+            | "list_services"
+            | "list_startup"
+            | "list_connections"
+            | "history_usage"
+            | "task_manager_status"
+            | "privileged_service_status"
+            | "update_status"
+            | "rule_stats"
+    )
+}
+
 impl Desktop {
     /// Argus acts with administrator rights: elevated itself, or through a
     /// running privileged service authorized for this account.
@@ -41,15 +60,19 @@ impl Desktop {
                     | "set_theme"
                     | "set_language"
                     | "set_hardware_acceleration"
+                    | "set_graphics_adapter"
                     | "set_desktop_monitor"
                     | "set_taskbar_monitor"
             ) {
                 // Kept for the tests to read (`inspectLayout.skippedRequest`):
-                // what a control asked for, in place of doing it.
-                self.data.insert(
-                    "skippedRequest".into(),
-                    json!({"command": command, "args": args}),
-                );
+                // what a control asked for, in place of doing it. Polls come
+                // on their own every few seconds and would hide it.
+                if !polled(command) {
+                    self.data.insert(
+                        "skippedRequest".into(),
+                        json!({"command": command, "args": args}),
+                    );
+                }
                 return;
             }
         }
@@ -136,21 +159,11 @@ impl Desktop {
             Ok(value) => {
                 // Polling keeps external state current; identical read results do
                 // not invalidate the process table or the rest of the desktop.
-                if matches!(
-                    pending.command.as_str(),
-                    "desktop_shell"
-                        | "list_services"
-                        | "list_startup"
-                        | "list_connections"
-                        | "history_usage"
-                        | "task_manager_status"
-                        | "privileged_service_status"
-                        | "update_status"
-                        | "rule_stats"
-                ) && pending
-                    .cache
-                    .as_ref()
-                    .is_some_and(|key| self.data.get(key) == Some(&value))
+                if polled(&pending.command)
+                    && pending
+                        .cache
+                        .as_ref()
+                        .is_some_and(|key| self.data.get(key) == Some(&value))
                 {
                     return;
                 }
@@ -514,6 +527,7 @@ impl Desktop {
         self.sensor_layout.observe(&snapshot["hardware"]);
         self.work.timeline_us += start.elapsed().as_micros() as u64;
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
+        self.notice_service_stop(previous["hardware"]["cpuSensors"]["state"].as_str());
         // New processes are tinted for a few samples.
         let start_up = previous.is_null();
         let seen = std::mem::take(&mut self.first_seen);
@@ -640,6 +654,14 @@ impl Desktop {
             "processes" => {
                 self.request("desktop_shell", json!({}), Some("desktopShell"), window, cx);
                 self.request("list_services", json!({}), Some("services"), window, cx);
+                // The process menu's "Debug" follows a debugger installed or removed meanwhile.
+                self.request(
+                    "registered_debugger",
+                    json!({}),
+                    Some("debugger"),
+                    window,
+                    cx,
+                );
             }
             "services" => self.request("list_services", json!({}), Some("services"), window, cx),
             "startup" => self.request("list_startup", json!({}), Some("startup"), window, cx),
@@ -729,12 +751,14 @@ impl Desktop {
             })
             .unwrap_or_else(|| text(args, "name").into());
         // The general `actions.error` texts are about ending a process;
-        // suspending and the priority setters have their own wherever the
-        // cause differs.
+        // suspending, the priority setters, dumps and debugging have their
+        // own wherever the cause differs.
         let own = match command {
             "set_suspended" => Some("suspend"),
             "set_io_priority" => Some("ioPriority"),
             "set_memory_priority" => Some("memoryPriority"),
+            "create_dump" => Some("dump"),
+            "debug_process" => Some("debug"),
             _ => None,
         };
         if let Some(action) = own {
@@ -783,7 +807,7 @@ impl Desktop {
         // What the details pane shows may change.
         let shows_details = matches!(
             action,
-            Action::Page(_) | Action::Select(_) | Action::Details(_)
+            Action::Page(_) | Action::Select(_) | Action::Pick(_) | Action::Details(_)
         );
         match action {
             Action::Sort(key) => {
@@ -867,9 +891,16 @@ impl Desktop {
                 }
             }
             Action::Select(key) => {
+                // A plain click or move ends a multiple selection: the row
+                // is then selected alone, also when it was selected before.
+                let picking = self.page == "processes" && self.picking();
+                if self.page == "processes" {
+                    self.end_picks(Some(&key).filter(|key| !key.is_empty()).map(String::as_str));
+                }
                 // A click on the selected process row deselects it; the
                 // keyboard clears `last_select` first and never does.
                 let clicked_again = self.page == "processes"
+                    && !picking
                     && !key.is_empty()
                     && self.selected.get(&self.page) == Some(&key)
                     && self
@@ -910,6 +941,7 @@ impl Desktop {
                     }
                 }
             }
+            Action::Pick(pick) => self.pick(pick, window, cx),
             Action::Fold(key) => {
                 if self.page == "network" {
                     // A program's connections; every match shows while searching.
@@ -1032,7 +1064,15 @@ impl Desktop {
                 }
                 self.prefs.set("cpuPage", &self.cpu_page);
             }
-            Action::Invoke(command, args) => self.request(&command, args, None, window, cx),
+            Action::Invoke(command, args) => match command.as_str() {
+                "set_desktop_monitor" => {
+                    self.change_monitor("desktopMonitor", "set_desktop_monitor", args, window, cx)
+                }
+                "set_taskbar_monitor" => {
+                    self.change_monitor("taskbarMonitor", "set_taskbar_monitor", args, window, cx)
+                }
+                _ => self.request(&command, args, None, window, cx),
+            },
             Action::Dialog(kind, args) => self.open_dialog(&kind, args, window, cx),
             Action::Popup(items) => {
                 self.open_popup(items, window, cx);
@@ -1045,6 +1085,8 @@ impl Desktop {
                     self.copy_text(details, label("actions.copyWhat.details"), cx);
                 }
             }
+            Action::CopyPicked(details) => self.copy_picked(details, window, cx),
+            Action::SelectedDialog(kind) => self.open_selected_action(kind, window, cx),
             Action::ExportTableCsv => self.export_table_csv(window, cx),
             Action::History(command) => self.history_command(command, window, cx),
             Action::CloseOverlay => self.close_overlay(window, cx),
@@ -1107,12 +1149,26 @@ impl Desktop {
                 cx.notify();
             } else {
                 self.selected.remove(&self.page);
+                if self.page == "processes" {
+                    self.end_picks(None);
+                }
                 cx.notify();
             }
             return;
         }
         // Enter in a dialog belongs to the dialog (dialogs.rs, dialog_enter).
         if self.modal.is_some() {
+            return;
+        }
+        // Ctrl+Tab and Ctrl+Shift+Tab: the next and the previous page, as
+        // Ctrl+1–9 also while typing in the search box.
+        if key == "tab" && m.control && !m.alt && !m.platform {
+            self.act(
+                Action::Page(cycle_page(&self.page, m.shift).into()),
+                window,
+                cx,
+            );
+            cx.stop_propagation();
             return;
         }
         if m.control && !m.alt && !m.shift && !m.platform {
@@ -1201,8 +1257,15 @@ impl Desktop {
             .unwrap_or(index);
             if let Some(key) = self.rows.get(index).map(|row| row.key.clone()) {
                 // Keyboard moves select; they never toggle the selection off.
+                // With Shift they take the rows from the anchor on the process
+                // list, with Ctrl too besides those picked.
                 self.last_select = None;
-                self.act(Action::Select(key), window, cx);
+                let action = if m.shift && self.page == "processes" {
+                    Action::Pick(picks::Pick::Range(key, m.control))
+                } else {
+                    Action::Select(key)
+                };
+                self.act(action, window, cx);
                 if let Some(table) = &self.table {
                     table.update(cx, |state, cx| state.scroll_to_row(index, cx));
                 }
@@ -1258,6 +1321,20 @@ impl Desktop {
             cx.stop_propagation();
             return;
         }
+        // Ctrl+A picks every row the process list shows, unless text is
+        // selected, as Ctrl+C below leaves that to the window.
+        if self.page == "processes"
+            && key == "a"
+            && m.control
+            && !m.shift
+            && !m.alt
+            && !m.platform
+            && !gpui_kit::base::TextSelection::has_selection(window, cx)
+        {
+            self.act(Action::Pick(picks::Pick::All), window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // Ctrl+C copies the selected row's name and Ctrl+Shift+C its
         // details, unless text is selected: the window copies that instead.
         // A process's details are the details pane's, another list's the
@@ -1269,6 +1346,12 @@ impl Desktop {
             && !m.platform
             && !gpui_kit::base::TextSelection::has_selection(window, cx)
         {
+            // Rows picked together copy a line each.
+            if self.page == "processes" && self.picking() {
+                self.copy_picked(m.shift, window, cx);
+                cx.stop_propagation();
+                return;
+            }
             if let Some(row) = selected
                 .and_then(|index| self.rows.get(index))
                 .filter(|row| row.section.is_none())

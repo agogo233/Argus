@@ -22,6 +22,7 @@ mod model;
 mod monitors;
 mod motion;
 mod pages;
+mod picks;
 mod plain;
 mod portable;
 mod prefs;
@@ -86,6 +87,16 @@ fn start_pages() -> impl Iterator<Item = &'static (&'static str, &'static str)> 
         .iter()
         .filter(|(page, _)| !matches!(*page, "components" | "settings" | "about"))
 }
+/// The page after `page` in the navigation's order (Ctrl+Tab), or before it
+/// with `back` (Ctrl+Shift+Tab), going round at either end.
+fn cycle_page(page: &str, back: bool) -> &'static str {
+    let at = PAGES
+        .iter()
+        .position(|(name, _)| *name == page)
+        .unwrap_or(0);
+    let step = if back { PAGES.len() - 1 } else { 1 };
+    PAGES[(at + step) % PAGES.len()].0
+}
 /// The page a start opens on: the saved `startPage` when it names one of
 /// `start_pages`, the process page otherwise.
 fn start_page(saved: &Value) -> &'static str {
@@ -110,6 +121,8 @@ enum Action {
     /// How the connection list shows ("list" or "apps").
     ConnectionView(String),
     Select(String),
+    /// Process rows picked with Ctrl or Shift, or all of them (`picks`).
+    Pick(picks::Pick),
     Fold(String),
     TreeExpand(String, bool),
     TreeExpandAll(bool),
@@ -129,6 +142,12 @@ enum Action {
     CopyAs(String, String),
     /// The details of the process row with this key, as text (`details_text`).
     CopyDetails(String),
+    /// The process rows picked together, a line each: their names, or with
+    /// true their details (`picks`), taken when it is chosen.
+    CopyPicked(bool),
+    /// A process dialog for what is selected: the rows picked together, else
+    /// the selected row (`open_selected_action`).
+    SelectedDialog(&'static str),
     ExportTableCsv,
     /// A command of the history page.
     History(pages::history::Command),
@@ -376,6 +395,8 @@ struct Desktop {
     process_page_height: Rc<Cell<Option<Pixels>>>,
     list: ListState,
     selected: HashMap<String, String>,
+    /// The process rows picked together with the selected one (`picks`).
+    picks: argus_view_logic::selection::Picks,
     data: HashMap<String, Value>,
     /// The connection list as last read, shared with row builds off the UI thread.
     connections: Option<Arc<Value>>,
@@ -585,6 +606,7 @@ impl Desktop {
             queries: HashMap::new(),
             list: ListState::new(0, ListAlignment::Top, px(360.)),
             selected: HashMap::new(),
+            picks: Default::default(),
             data: HashMap::from([("settings".into(), settings), ("info".into(), info)]),
             connections: None,
             connections_read: 0,
@@ -978,8 +1000,29 @@ impl Render for DesktopRoot {
 
 #[cfg(test)]
 mod tests {
-    use super::{DetailsMode, PAGES, start_page, start_pages, tray_page};
+    use super::{DetailsMode, PAGES, cycle_page, start_page, start_pages, tray_page};
     use serde_json::{Value, json};
+
+    #[test]
+    fn ctrl_tab_steps_through_every_page_and_goes_round() {
+        let mut page = PAGES[0].0;
+        let mut forward = Vec::new();
+        for _ in 0..PAGES.len() {
+            page = cycle_page(page, false);
+            forward.push(page);
+        }
+        // Each page once, back where it started.
+        let mut expected = PAGES.iter().map(|(page, _)| *page).collect::<Vec<_>>();
+        expected.rotate_left(1);
+        assert_eq!(forward, expected);
+        // Backward undoes forward, round the first page too.
+        assert_eq!(cycle_page(PAGES[0].0, true), PAGES[PAGES.len() - 1].0);
+        for (page, _) in PAGES {
+            assert_eq!(cycle_page(cycle_page(page, false), true), page);
+        }
+        // An unknown page counts as the first.
+        assert_eq!(cycle_page("unknown", false), PAGES[1].0);
+    }
 
     #[test]
     fn the_details_mode_keeps_an_earlier_choice_and_cycles_through_three() {

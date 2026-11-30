@@ -203,6 +203,16 @@ async function local() {
   const sitemap = await readFile(join(dir, "sitemap.xml"), "utf8");
   for (const edition of editions) {
     const index = pages.get(edition.base.slice(1) + "index.html");
+    // The sidebar lists every chapter's pages; a page with pages of its own is a
+    // folder that opens on its page, so those pages are linked from there.
+    const openedFrom = new Map(
+      edition.nav.flatMap((group) =>
+        group.items.flatMap((item) => (item.children ?? []).map((child) => [child.path, item.path])),
+      ),
+    );
+    const linked = (url) =>
+      index.links.includes(url) ||
+      Boolean(pages.get(openedFrom.get(url)?.slice(1) + "index.html")?.links.includes(url));
     for (const [file, url] of Object.entries(edition.routes)) {
       const page = pages.get(url.slice(1) + "index.html");
       assert(page, "Missing document " + url);
@@ -215,10 +225,7 @@ async function local() {
         canonical === url,
         "Sitemap entry for " + url,
       );
-      assert(
-        index.links.includes(url),
-        "Document missing from navigation: " + url,
-      );
+      assert(linked(url), "Document missing from navigation: " + url);
       assert(page.schemas.some((s) => s["@type"] === "BreadcrumbList"), url);
       // "Copy Markdown" and "View as Markdown" read this file.
       assert(siteFiles.has("llms.mdx" + url + "content.md"), "Missing Markdown for " + url);

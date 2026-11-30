@@ -84,6 +84,7 @@
     "inputHint": "窗口内的快捷键不影响其他程序；输入框、弹窗或菜单中不触发结束进程。",
     "disabled": "未启用",
     "navigation": "切换页面",
+    "cyclePages": "切换到下一个 / 上一个页面",
     "pauseTitle": "临时暂停刷新",
     "searchTitle": "搜索进程",
     "search": "转到进程搜索。未输入文字时，也可按 /；在进程页直接键入字母或数字也会开始搜索。",
@@ -96,6 +97,10 @@
     "select": "选择上一项 / 下一项",
     "page": "向上 / 向下选择一页",
     "ends": "选择第一项 / 最后一项",
+    "selectRange": "进程列表：向上 / 向下连续选择多项",
+    "selectAll": "进程列表：选择全部",
+    "pickRow": "进程列表：加选或取消选择该项",
+    "pickRange": "进程列表：选择从上次单击的项到该项的连续多项",
     "expand": "进程列表：折叠 / 展开进程组或分组，或选择父项 / 子项",
     "details": "进程列表：打开详细信息",
     "copyName": "复制选中项的名称",
@@ -128,6 +133,8 @@
       "wheelText": "缩放时间范围；显示最新读数时以右端为准",
       "shiftWheel": "Shift + 滚轮",
       "shiftWheelText": "平移时间范围，并暂停自动更新",
+      "ctrlClick": "Ctrl + 单击",
+      "shiftClick": "Shift + 单击",
       "double": "双击图表",
       "doubleText": "显示整个范围",
       "navigator": "拖动导航条",
@@ -226,6 +233,7 @@
       "notice": "特权服务已损坏，无法启动。可在“设置 → 权限”中处理。",
       "view": "查看"
     },
+    "stopped": "特权服务已停止运行，内核传感器读数暂不可用。可在“设置 → 权限”中重新启动。",
     "deletePending": "服务已卸载。关闭“服务”管理单元等正在查看该服务的程序后，Windows 即完成移除，可刷新状态确认；重新启动 Windows 也可完成。",
     "repair": {
       "title": "修复特权服务？",
@@ -283,6 +291,14 @@
       "title": "硬件加速",
       "desc": "关闭后改由 CPU 绘制界面，不再占用 GPU，CPU 占用随之升高。",
       "error": "无法切换硬件加速：{error}"
+    },
+    "gpu": {
+      "title": "渲染 GPU",
+      "desc": "指定硬件加速使用的 GPU。默认跟随系统选择；所选 GPU 不可用时自动换用其他可用 GPU。",
+      "auto": "自动",
+      "numbered": "{name} #{index}",
+      "unavailable": "{name}（不可用）",
+      "error": "无法切换渲染 GPU：{error}"
     }
   },
   "data": {
@@ -516,6 +532,10 @@
     "star": {
       "title": "Star 提醒",
       "desc": "每天在窗口右下角提醒一次，邀请在 GitHub 上为 Argus 点亮 Star。"
+    },
+    "notify": {
+      "title": "有新版本时发送通知",
+      "desc": "窗口隐藏在托盘或未处于前台时，通过 Windows 通知提示新版本，单击通知可查看更新内容。关闭后仅在窗口中提示。"
     }
   },
   "about": {

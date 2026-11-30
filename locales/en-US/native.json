@@ -95,6 +95,9 @@
     },
     "services": {
       "stopTimeout": "The service didn't stop within 20 seconds"
+    },
+    "debugger": {
+      "unregistered": "No debugger is registered."
     }
   },
   "service": {
@@ -111,6 +114,7 @@
     "taskManagerFollow": "Couldn't update the files used by “Replace Task Manager”, so the service wasn't updated; try again later. If it keeps failing, restore Windows Task Manager first, then update",
     "canceled": "Administrator permission was canceled; the service wasn't changed",
     "timeout": "The privileged service didn't respond in time; refresh the status to confirm the result",
+    "startDenied": "Windows refused to start the privileged service, usually because security software blocked it. Add “{path}” to the security software’s trusted list or exclusions, then try again",
     "osError": "{error} ({code})",
     "damaged": {
       "directory": "The privileged service is still registered in Windows, but its folder no longer exists, so it can't start",
@@ -176,6 +180,7 @@
     "prepareFailed": "Couldn't prepare the replacement's files: {error}",
     "selfTestFailed": "The startup self-test failed: {error}",
     "uiStartFailed": "Couldn't start the window check as the account that asked for it: {error}",
+    "programBusy": "{error}. The program file stayed in use, possibly because security software is still checking the newly written program. Try again later, or check the security software blocking reports",
     "uiNotReady": "The standard-user Argus window failed its readiness check; the replacement wasn't enabled. The reason is in taskmgr.log in the log folder",
     "uiExited": "The interface child process exited before completing the readiness handshake, with exit code {code}",
     "probeNameTaken": "The startup self-test name is already in use",

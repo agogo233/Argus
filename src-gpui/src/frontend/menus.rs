@@ -963,8 +963,20 @@ impl Desktop {
         if let Some(table) = &self.table {
             table.update(cx, |state, cx| state.set_right_clicked_row(None, cx));
         }
+        // A right press on one of the rows picked together keeps them and
+        // opens what acts on all of them; on another row it picks that one.
+        if self.page == "processes" && row.section.is_none() && self.is_picked(&row.key) {
+            self.deselect_due = None;
+            let items = self.selection_menu(column, cx);
+            self.open_popup(items, window, cx);
+            cx.notify();
+            return;
+        }
         if row.section.is_none() {
             self.deselect_due = None;
+            if self.page == "processes" {
+                self.end_picks(Some(&row.key));
+            }
             let before = self.selected.insert(self.page.clone(), row.key.clone());
             // The details pane shows the row now: read what it lists, as a
             // left press does.
@@ -1174,111 +1186,12 @@ impl Desktop {
                 .icon("RestartIcon"),
             );
         }
-        // The priority every process of the row shares, if they agree.
-        let priorities = row
-            .members
-            .iter()
-            .map(|member| model::priority_class(member))
-            .collect::<HashSet<_>>();
-        let current = (priorities.len() == 1)
-            .then(|| priorities.into_iter().next().flatten())
-            .flatten();
-        let efficient = row
-            .members
-            .iter()
-            .all(|member| boolean(member, "efficiency"));
         items.push(MenuItem::separator());
-        items.push(
-            MenuItem::new(label("processes.menu.setPriority"), Action::CloseOverlay)
-                .disabled(!identity_ready)
-                .icon("GaugeIcon")
-                .submenu(
-                    PRIORITIES
-                        .into_iter()
-                        .map(|priority| {
-                            MenuItem::new(
-                                label(&format!("processes.priority.{priority}")),
-                                Action::Dialog(
-                                    "priority".into(),
-                                    json!({"members":row.members,"name":row.title,"priority":priority}),
-                                ),
-                            )
-                            .checked(current == Some(priority))
-                        })
-                        .collect(),
-                ),
-        );
-        // I/O and memory priority submenus, checked where every member agrees.
-        for (kind, levels, glyph) in [
-            ("ioPriority", &IO_PRIORITIES[..], "DiskIcon"),
-            ("memoryPriority", &MEMORY_PRIORITIES[..], "MemoryIcon"),
-        ] {
-            let current = shared_text(&row.members, kind);
-            items.push(
-                MenuItem::new(label(&format!("processes.menu.{kind}")), Action::CloseOverlay)
-                    .disabled(!identity_ready)
-                    .icon(glyph)
-                    .submenu(
-                        levels
-                            .iter()
-                            .map(|&level| {
-                                MenuItem::new(
-                                    label(&format!("processes.{kind}.{level}")),
-                                    Action::Dialog(
-                                        kind.into(),
-                                        json!({"members":row.members,"name":row.title,"priority":level}),
-                                    ),
-                                )
-                                .checked(current == Some(level))
-                            })
-                            .collect(),
-                    ),
-            );
-        }
-        items.push(
-            MenuItem::new(
-                label("common.efficiencyMode"),
-                Action::Dialog(
-                    "efficiency".into(),
-                    json!({"members":row.members,"name":row.title,"on":!efficient}),
-                ),
-            )
-            .icon("LeafIcon")
-            .disabled(!identity_ready)
-            .checked(efficient),
-        );
-        // Suspending nests (each call adds one to every thread's suspend count
-        // and a resume takes one off), so each action only takes the members
-        // in the other state: suspending a process twice would leave it
-        // suspended after one resume. A row whose app started new processes
-        // after being suspended offers both. Members Windows froze (packaged
-        // apps in the background) are Windows's to thaw: resuming does not,
-        // so neither item takes them.
-        let (suspended, running): (Vec<_>, Vec<_>) = row
-            .members
-            .iter()
-            .filter(|member| !boolean(member, "frozen"))
-            .cloned()
-            .partition(|member| boolean(member, "suspended"));
-        for (members, on, name, glyph) in [
-            (running, true, "processes.menu.suspend", "PauseIcon"),
-            (suspended, false, "processes.menu.resume", "PlayIcon"),
-        ] {
-            if members.is_empty() {
-                continue;
-            }
-            items.push(
-                MenuItem::new(
-                    label(name),
-                    Action::Dialog(
-                        "suspend".into(),
-                        json!({"members":members,"name":row.title,"on":on}),
-                    ),
-                )
-                .icon(glyph)
-                .disabled(!identity_ready),
-            );
-        }
+        items.extend(self.batch_items(
+            &row.members,
+            &json!({"members":row.members,"name":row.title}),
+            identity_ready,
+        ));
         items.push(MenuItem::new(
             label("processes.menu.addRule"),
             Action::Dialog("ruleScope".into(), json!({"name":text(&row.raw,"name")})),
@@ -1315,6 +1228,44 @@ impl Desktop {
                 }),
                 Action::Fold(row.key.clone()),
             ));
+        }
+        // Task Manager's "Debug" and "Create memory dump file", for one
+        // process: "Debug" only where a debugger is registered, as there.
+        if !group && let Some(member) = row.members.first() {
+            let pid = member["pid"].as_u64().unwrap_or(0);
+            let target = json!({
+                "pid": member["pid"],
+                "createTime": member["createTime"],
+                "name": row.title,
+            });
+            // The System process and Idle have no program to debug or dump.
+            let kernel = pid == 0 || pid == 4;
+            if let Some(debugger) = self.data.get("debugger").and_then(Value::as_str) {
+                let mut args = target.clone();
+                args["debugger"] = json!(debugger);
+                items.push(
+                    MenuItem::new(
+                        label("processes.menu.debug"),
+                        Action::Dialog("debug".into(), args),
+                    )
+                    .icon("BugIcon")
+                    .disabled(!identity_ready || kernel),
+                );
+            }
+            let dump = MenuItem::new(
+                label("processes.menu.createDump"),
+                Action::Dialog("dump".into(), target),
+            )
+            .icon("DumpIcon")
+            .disabled(!identity_ready || kernel);
+            items.push(
+                if argus_core::dump::holds_credentials(text(member, "name")) {
+                    dump.disabled(true)
+                        .detail(label("processes.menu.dumpCredentials"))
+                } else {
+                    dump
+                },
+            );
         }
         let path = row.raw["path"].as_str().filter(|p| !p.is_empty());
         items.push(
@@ -1391,6 +1342,116 @@ impl Desktop {
             .icon("InfoIcon")
             .hint("Enter"),
         );
+        items
+    }
+    /// What acts on every one of `members` alike: the priority, I/O and
+    /// memory priority submenus (checked where all of them agree), efficiency
+    /// mode, and suspending or resuming. Each item's dialog takes `base`
+    /// (the members and how to name them) with its own choice.
+    pub(super) fn batch_items(
+        &self,
+        members: &[Value],
+        base: &Value,
+        identity_ready: bool,
+    ) -> Vec<MenuItem> {
+        let with = |field: &str, value: Value| {
+            let mut args = base.clone();
+            args[field] = value;
+            args
+        };
+        let mut items = Vec::new();
+        // The priority every process shares, if they agree.
+        let priorities = members
+            .iter()
+            .map(model::priority_class)
+            .collect::<HashSet<_>>();
+        let current = (priorities.len() == 1)
+            .then(|| priorities.into_iter().next().flatten())
+            .flatten();
+        let efficient = members.iter().all(|member| boolean(member, "efficiency"));
+        items.push(
+            MenuItem::new(label("processes.menu.setPriority"), Action::CloseOverlay)
+                .disabled(!identity_ready)
+                .icon("GaugeIcon")
+                .submenu(
+                    PRIORITIES
+                        .into_iter()
+                        .map(|priority| {
+                            MenuItem::new(
+                                label(&format!("processes.priority.{priority}")),
+                                Action::Dialog(
+                                    "priority".into(),
+                                    with("priority", json!(priority)),
+                                ),
+                            )
+                            .checked(current == Some(priority))
+                        })
+                        .collect(),
+                ),
+        );
+        // I/O and memory priority submenus, checked where every member agrees.
+        for (kind, levels, glyph) in [
+            ("ioPriority", &IO_PRIORITIES[..], "DiskIcon"),
+            ("memoryPriority", &MEMORY_PRIORITIES[..], "MemoryIcon"),
+        ] {
+            let current = shared_text(members, kind);
+            items.push(
+                MenuItem::new(
+                    label(&format!("processes.menu.{kind}")),
+                    Action::CloseOverlay,
+                )
+                .disabled(!identity_ready)
+                .icon(glyph)
+                .submenu(
+                    levels
+                        .iter()
+                        .map(|&level| {
+                            MenuItem::new(
+                                label(&format!("processes.{kind}.{level}")),
+                                Action::Dialog(kind.into(), with("priority", json!(level))),
+                            )
+                            .checked(current == Some(level))
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        items.push(
+            MenuItem::new(
+                label("common.efficiencyMode"),
+                Action::Dialog("efficiency".into(), with("on", json!(!efficient))),
+            )
+            .icon("LeafIcon")
+            .disabled(!identity_ready)
+            .checked(efficient),
+        );
+        // Suspending nests (each call adds one to every thread's suspend count
+        // and a resume takes one off), so each action only takes the members
+        // in the other state: suspending a process twice would leave it
+        // suspended after one resume. Members whose app started new processes
+        // after being suspended offer both. Members Windows froze (packaged
+        // apps in the background) are Windows's to thaw: resuming does not,
+        // so neither item takes them.
+        let (suspended, running): (Vec<_>, Vec<_>) = members
+            .iter()
+            .filter(|member| !boolean(member, "frozen"))
+            .cloned()
+            .partition(|member| boolean(member, "suspended"));
+        for (members, on, name, glyph) in [
+            (running, true, "processes.menu.suspend", "PauseIcon"),
+            (suspended, false, "processes.menu.resume", "PlayIcon"),
+        ] {
+            if members.is_empty() {
+                continue;
+            }
+            let mut args = with("on", json!(on));
+            args["members"] = json!(members);
+            items.push(
+                MenuItem::new(label(name), Action::Dialog("suspend".into(), args))
+                    .icon(glyph)
+                    .disabled(!identity_ready),
+            );
+        }
         items
     }
     fn service_menu(&self, row: &Row) -> Vec<MenuItem> {

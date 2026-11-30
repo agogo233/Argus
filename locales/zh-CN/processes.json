@@ -416,6 +416,9 @@
     "suspend": "暂停进程",
     "resume": "恢复进程",
     "addRule": "添加规则",
+    "debug": "调试",
+    "createDump": "创建内存转储文件",
+    "dumpCredentials": "存有登录凭据",
     "copyPid": "复制 PID",
     "copyPidWhat": " PID",
     "copyColumn": "复制“{column}”",
@@ -513,5 +516,12 @@
     "ignored": "不再提示 {name} 的资源泄漏，可在设置中恢复",
     "undo": "撤销",
     "settings": "泄漏提示设置"
+  },
+  "selection": {
+    "end": "结束所选的 {count} 个进程",
+    "names": "{names} 等 {count} 项",
+    "count": "已选择 {count} 项",
+    "items": "所选项目（{count}）",
+    "only": "仅选中此项"
   }
 }

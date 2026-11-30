@@ -6,7 +6,7 @@
 
 **Un administrador de tareas para Windows rápido, moderno y con información detallada**
 
-[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · **Español** · [Deutsch](README.de.md) · [日本語](README.ja.md) · [Français](README.fr.md) · [Русский](README.ru.md)
+[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · **Español** · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md)
 
 [![Sitio web y demo](https://img.shields.io/static/v1?label=%F0%9F%8C%90+Sitio+web+y+demo&message=argustask.com&color=2563eb&style=for-the-badge)](https://argustask.com/es/)
 
@@ -76,7 +76,7 @@ Si Argus resulta útil en el trabajo diario, una estrella en GitHub es una forma
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Sustitución del Administrador de tareas</b><br>Puede <a href="docs/architecture/task-manager.md">sustituir el Administrador de tareas de Windows</a> —documentación en chino— y abrirse con <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>; ejecuta tareas nuevas y reinicia el Explorador de Windows</td>
-<td width="50%" valign="top"><b>Aspecto e idiomas</b><br>Fondo Mica, color de énfasis y tema claro u oscuro según Windows; 8 idiomas de interfaz</td>
+<td width="50%" valign="top"><b>Aspecto e idiomas</b><br>Fondo Mica, color de énfasis y tema claro u oscuro según Windows; 9 idiomas de interfaz</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Actualizaciones integradas</b><br>Canales Estable y Beta, descarga en segundo plano y notas de la versión en la aplicación</td>
@@ -93,7 +93,7 @@ Si Argus resulta útil en el trabajo diario, una estrella en GitHub es una forma
 La [página oficial de descargas](https://argustask.com/es/download/) ofrece la última versión estable y sus sumas SHA-256. Todas las versiones están disponibles en [GitHub Releases](https://github.com/Ray-lea/Argus/releases).
 
 | Archivo | Descripción |
-|---|---|
+| --- | --- |
 | `Argus_<version>_x64-setup.exe` / `Argus_<version>_arm64-setup.exe` | **Instalador, recomendado.** Instala para todos los usuarios en `Program Files`. La instalación y las actualizaciones requieren autorización de administrador. Admite actualizaciones integradas. |
 | `Argus_<version>_x64.exe` / `Argus_<version>_arm64.exe` | **Versión portátil.** Ejecutable independiente que comparte la configuración y el historial con la versión instalada. No admite actualizaciones automáticas. |
 | `SHA256SUMS.txt` | Sumas SHA-256 de los archivos de la versión. |
@@ -133,8 +133,9 @@ La [guía de desarrollo](docs/development/README.md), en chino, explica las comp
 ## 🔑 Atajos de teclado
 
 | Acción | Teclas |
-|---|---|
+| --- | --- |
 | Cambiar de página | <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>Ctrl</kbd>+<kbd>9</kbd> |
+| Página siguiente / anterior | <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> |
 | Buscar procesos | <kbd>Ctrl</kbd>+<kbd>F</kbd> |
 | Pausar temporalmente las actualizaciones | Mantener <kbd>Ctrl</kbd>; soltar para reanudar, en Procesos y Rendimiento |
 | Abrir detalles | <kbd>Enter</kbd> |
@@ -150,7 +151,8 @@ La lista completa está en **Configuración → Atajos de teclado → Ver atajos
 Las guías detalladas están en chino. La [documentación en línea](https://argustask.com/docs/) ofrece ediciones estable y de desarrollo.
 
 | Documento | Contenido |
-|---|---|
+| --- | --- |
+| [Primeros pasos](docs/start/quick-start.md) | Inicio rápido, presentación de Argus, instalación y actualizaciones, comparación con el Administrador de tareas de Windows |
 | [Guía de uso](docs/guide/README.md) | Interfaz y operaciones, bandeja y atajos, configuración, fuentes y límites de los datos de hardware |
 | [Guía de desarrollo](docs/development/README.md) | Entorno y comandos, compilación y cachés, referencias y medición del rendimiento |
 | [Arquitectura](docs/architecture/README.md) | Capas del sistema, flujo de datos, tecnologías y responsabilidades de los módulos |
@@ -204,7 +206,7 @@ Las actualizaciones integradas utilizan una clave de publicación Minisign indep
 Argus se basa en los siguientes proyectos de código abierto:
 
 | Proyecto | Uso |
-|---|---|
+| --- | --- |
 | [GPUI Kit](https://gpui-kit.com/) | Componentes nativos de escritorio, ventanas, tablas y gráficos |
 | [windows-rs](https://github.com/microsoft/windows-rs) | Enlaces de Rust para las API nativas de Windows |
 | [Biome](https://biomejs.dev/), [NSIS](https://nsis.sourceforge.io/) | Comprobaciones de desarrollo y empaquetado para Windows |

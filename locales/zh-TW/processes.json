@@ -399,6 +399,9 @@
     "suspend": "暫停處理程序",
     "resume": "繼續處理程序",
     "addRule": "新增規則",
+    "debug": "偵錯",
+    "createDump": "建立記憶體傾印檔案",
+    "dumpCredentials": "存有登入認證",
     "copyPid": "複製 PID",
     "copyPidWhat": " PID",
     "copyColumn": "複製「{column}」",
@@ -513,5 +516,12 @@
     "ignored": "不再提示 {name} 的資源洩漏，可在設定中還原",
     "undo": "復原",
     "settings": "洩漏提示設定"
+  },
+  "selection": {
+    "end": "結束所選的 {count} 個處理程序",
+    "names": "{names} 等 {count} 項",
+    "count": "已選取 {count} 項",
+    "items": "所選項目（{count}）",
+    "only": "僅選取此項"
   }
 }

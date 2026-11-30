@@ -95,6 +95,9 @@
     },
     "services": {
       "stopTimeout": "Der Dienst wurde nicht innerhalb von 20 Sekunden beendet"
+    },
+    "debugger": {
+      "unregistered": "Es ist kein Debugger registriert."
     }
   },
   "service": {
@@ -111,6 +114,7 @@
     "taskManagerFollow": "Die Dateien für „Task-Manager ersetzen“ konnten nicht aktualisiert werden; der Dienst wurde nicht aktualisiert. Versuchen Sie es später erneut. Falls der Fehler bestehen bleibt, stellen Sie zuerst den Windows-Task-Manager wieder her und aktualisieren Sie anschließend den Dienst",
     "canceled": "Die Administratorfreigabe wurde abgebrochen. Der Dienst wurde nicht geändert.",
     "timeout": "Der privilegierte Dienst hat nicht rechtzeitig geantwortet; aktualisieren Sie den Status, um das Ergebnis zu bestätigen",
+    "startDenied": "Windows hat den Start des privilegierten Dienstes verweigert, meist weil eine Sicherheitssoftware ihn blockiert. Fügen Sie „{path}“ den vertrauenswürdigen Programmen oder Ausnahmen der Sicherheitssoftware hinzu und versuchen Sie es erneut",
     "osError": "{error} ({code})",
     "damaged": {
       "directory": "Der privilegierte Dienst ist noch in Windows registriert, sein Ordner ist jedoch nicht mehr vorhanden; der Dienst kann nicht gestartet werden",
@@ -176,6 +180,7 @@
     "prepareFailed": "Die Ersatzdateien konnten nicht vorbereitet werden: {error}",
     "selfTestFailed": "Der Start-Selbsttest ist fehlgeschlagen: {error}",
     "uiStartFailed": "Der Selbsttest der Oberfläche konnte nicht unter dem Konto gestartet werden, das den Vorgang angefordert hat: {error}",
+    "programBusy": "{error}. Die Programmdatei blieb in Verwendung; möglicherweise prüft Ihre Sicherheitssoftware das neu geschriebene Programm noch. Versuchen Sie es später erneut oder prüfen Sie die Blockierungsberichte Ihrer Sicherheitssoftware",
     "uiNotReady": "Das Standardbenutzerfenster Argus hat die Bereitschaftsprüfung nicht bestanden. Der Ersatz wurde nicht aktiviert. Der Grund liegt in taskmgr.log im Protokollordner",
     "uiExited": "Der untergeordnete Prozess der Oberfläche wurde vor Abschluss der Bereitschaftsbestätigung mit dem Exit-Code {code} beendet",
     "probeNameTaken": "Der Name des Startselbsttests wird bereits verwendet",

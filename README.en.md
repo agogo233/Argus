@@ -6,7 +6,7 @@
 
 **A fast, modern, information-rich Windows task manager**
 
-[简体中文](README.md) · [繁體中文](README.zh-TW.md) · **English** · [Español](README.es.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [Français](README.fr.md) · [Русский](README.ru.md)
+[简体中文](README.md) · [繁體中文](README.zh-TW.md) · **English** · [Español](README.es.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Русский](README.ru.md)
 
 [![Website & Live Demo](https://img.shields.io/badge/%F0%9F%8C%90_Website_%26_Live_Demo-argustask.com-2563eb?style=for-the-badge)](https://argustask.com/en/)
 
@@ -70,7 +70,7 @@ If Argus is useful in your daily workflow, please consider giving it a star on G
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Task Manager replacement</b><br>Can <a href="docs/architecture/task-manager.md">replace Windows Task Manager</a> (in Chinese) and open on <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>; runs new tasks and restarts Windows Explorer</td>
-<td width="50%" valign="top"><b>Look and languages</b><br>Mica backdrop, following the system accent color and light or dark theme; 8 interface languages</td>
+<td width="50%" valign="top"><b>Look and languages</b><br>Mica backdrop, following the system accent color and light or dark theme; 9 interface languages</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><b>In-app updates</b><br>Stable and Beta channels, background downloads, and release notes in the app</td>
@@ -85,7 +85,7 @@ If Argus is useful in your daily workflow, please consider giving it a star on G
 Get the latest stable build and SHA-256 checksums from the [official download page](https://argustask.com/en/download/). All versions are available on [GitHub Releases](https://github.com/Ray-lea/Argus/releases).
 
 | File | Description |
-|---|---|
+| --- | --- |
 | `Argus_<version>_x64-setup.exe` / `Argus_<version>_arm64-setup.exe` | **Installer (recommended).** Installs for all users into `Program Files`; installing and updating require administrator permission. Supports in-app updates. |
 | `Argus_<version>_x64.exe` / `Argus_<version>_arm64.exe` | **Portable version.** Runs directly as a standalone executable and shares settings and history with the installed version; does not support automatic updates. |
 | `SHA256SUMS.txt` | SHA-256 checksums of the release files above. |
@@ -119,8 +119,9 @@ For code checks, packaging the installer, and cleaning caches, see the [developm
 ## 🔑 Keyboard shortcuts
 
 | Action | Keys |
-|---|---|
+| --- | --- |
 | Switch pages | <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>Ctrl</kbd>+<kbd>9</kbd> |
+| Next / previous page | <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> |
 | Search processes | <kbd>Ctrl</kbd>+<kbd>F</kbd> |
 | Temporarily pause updates | Hold <kbd>Ctrl</kbd>; release to resume (Processes and Performance) |
 | Open details | <kbd>Enter</kbd> |
@@ -134,7 +135,8 @@ The full shortcut list is available in Settings → Keyboard shortcuts → View 
 The documentation is in Chinese; [online documentation](https://argustask.com/docs/) (both stable and development editions) is also available.
 
 | Document | Overview |
-|---|---|
+| --- | --- |
+| [Getting started](docs/start/quick-start.md) | Quick start, an introduction to Argus, installation and updates, comparison with Windows Task Manager |
 | [User guide](docs/guide/README.md) | Interface and operations, background tray and shortcuts, settings, hardware data sources and limitations |
 | [Development guide](docs/development/README.md) | Environment and commands, builds and caches, performance baselines and measurement |
 | [Architecture](docs/architecture/README.md) | System layers and data flow, tech stack, module responsibilities |
@@ -178,7 +180,7 @@ In-app updates use a separate Minisign release key to verify installers and vers
 Argus is built upon the following open-source projects, with sincere thanks:
 
 | Project | Used for |
-|---|---|
+| --- | --- |
 | [GPUI Kit](https://gpui-kit.com/) | Native desktop components, windows, tables, and charts |
 | [windows-rs](https://github.com/microsoft/windows-rs) | Rust bindings for Windows native APIs |
 | [Biome](https://biomejs.dev/), [NSIS](https://nsis.sourceforge.io/) | Development checks and Windows packaging |

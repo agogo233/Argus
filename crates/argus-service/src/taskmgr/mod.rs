@@ -963,8 +963,8 @@ fn enable(
     // Errors name the step: the window shows them, and the log the step. The
     // self-test needs only the launcher; the interface copy waits for it.
     (|| {
-        registry::atomic_file(&machine.dir, LAUNCHER, assets.0)?;
-        registry::atomic_file(&machine.dir, RECOVER, assets.1)
+        refresh(&machine.dir, LAUNCHER, assets.0)?;
+        refresh(&machine.dir, RECOVER, assets.1)
     })()
     .map_err(prepare)?;
     probe::run(&mut probe::System::new(&machine.dir))?;
@@ -975,6 +975,19 @@ fn enable(
         let _ = fs::remove_file(machine.dir.join(INTERFACE));
     }
     result
+}
+
+/// Writes `name` unless it already holds `bytes` and is safe to keep, as
+/// `stage` checks a file before replacing it. Security software may hold a
+/// program it has just seen written while it checks it, which then cannot be
+/// started (`launch::BUSY_WAIT`) nor replaced: an enable tried again after
+/// such a failure keeps the launcher already checked.
+fn refresh(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let path = dir.join(name);
+    if fs::read(&path).is_ok_and(|old| old == bytes) && security::protect_directory(&path).is_ok() {
+        return Ok(());
+    }
+    registry::atomic_file(dir, name, bytes)
 }
 
 fn prepare(error: String) -> Box<Failure> {
@@ -1013,7 +1026,10 @@ fn finish_enable(
         owner,
     )
     .map_err(|error| interface(tr!("taskManager.uiStartFailed", error = error)))?;
-    if launch::exit_code(&probe, Duration::from_secs(15)).map_err(interface)? != 0 {
+    // The launcher's own wait (`ready::activate`) and its start of the newly
+    // written interface copy, which may wait for the file (`launch::BUSY_WAIT`).
+    let budget = Duration::from_secs(15) + launch::BUSY_WAIT;
+    if launch::exit_code(&probe, budget).map_err(interface)? != 0 {
         return Err(interface(tr!("taskManager.uiNotReady")));
     }
     let value = replacement(&machine.dir);
@@ -1028,7 +1044,16 @@ fn finish_enable(
 /// Opens the fixed Windows executable once, preserving replacement settings.
 /// Runs locally, independently of service installation or authorization.
 pub fn open_native() -> Result<()> {
-    launch::native()
+    let native = launch::native()?;
+    // The marker for its elevated copy outlives the command.
+    std::thread::spawn(move || native.wait());
+    Ok(())
+}
+
+/// Windows Task Manager from the launcher, which stays until its elevated
+/// copy has been taken over.
+fn launch_native() -> Result<()> {
+    launch::native().map(launch::Native::wait)
 }
 
 pub fn manage(action: &str) -> std::result::Result<Status, Box<Failure>> {
@@ -1307,7 +1332,17 @@ pub fn launcher_main() -> i32 {
                 }
             }
         }
-        Some("--native") if args.len() == 1 => code(launch::native()),
+        Some("--native") if args.len() == 1 => code(launch_native()),
+        // The elevated copy that a Task Manager from `native` asked for. This
+        // launcher is elevated too, so the Task Manager it starts stays.
+        Some("--task-manager") if launch::relaunched_native() => {
+            log_fixed("Windows Task Manager restarted elevated", "opening it");
+            let native = launch_native();
+            if let Err(error) = &native {
+                log_line("Windows Task Manager launch failed", error);
+            }
+            code(native)
+        }
         Some("--task-manager") => {
             let result = (|| {
                 let machine = machine()?;
@@ -1326,7 +1361,7 @@ pub fn launcher_main() -> i32 {
                 Ok(()) => 0,
                 Err(error) => {
                     log_line("Argus launch failed; opening Windows Task Manager", &error);
-                    let native = launch::native();
+                    let native = launch_native();
                     if let Err(error) = &native {
                         log_line("Windows Task Manager launch failed", error);
                     }

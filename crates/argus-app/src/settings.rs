@@ -92,8 +92,9 @@ impl From<Theme> for String {
 }
 
 /// What the tray icon shows: the app's icon, or the CPU load live as the
-/// recent samples (`Load`), as the share of a hundred dots, or as a figure.
-/// Stored as its name; one this version does not know reads as the default.
+/// recent samples (`Load`), as the share of a hundred dots, as a figure, or
+/// as a runner whose pace follows the load. Stored as its name; one this
+/// version does not know reads as the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum TrayIcon {
@@ -102,6 +103,7 @@ pub enum TrayIcon {
     Load,
     Share,
     Number,
+    Runner,
 }
 
 impl From<String> for TrayIcon {
@@ -111,6 +113,7 @@ impl From<String> for TrayIcon {
             "load" => TrayIcon::Load,
             "share" => TrayIcon::Share,
             "number" => TrayIcon::Number,
+            "runner" => TrayIcon::Runner,
             _ => Self::default(),
         }
     }
@@ -123,6 +126,7 @@ impl From<TrayIcon> for String {
             TrayIcon::Load => "load",
             TrayIcon::Share => "share",
             TrayIcon::Number => "number",
+            TrayIcon::Runner => "runner",
         }
         .into()
     }
@@ -342,7 +346,7 @@ fn lenient_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Metric>, 
     Ok(order)
 }
 
-/// The window opacities the desktop monitor offers, percent.
+/// The window opacities the monitors offer, percent.
 pub const MONITOR_OPACITIES: [u8; 5] = [100, 90, 80, 70, 60];
 
 /// Settings stored by name: a name this version does not know reads as the
@@ -545,6 +549,49 @@ impl From<TaskbarStyle> for String {
     }
 }
 
+/// How large the taskbar monitor's text is. Stored as its name; one this
+/// version does not know reads as the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum TaskbarSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl TaskbarSize {
+    /// What it multiplies the text's size by.
+    pub fn factor(self) -> f32 {
+        match self {
+            TaskbarSize::Small => 0.85,
+            TaskbarSize::Medium => 1.,
+            TaskbarSize::Large => 1.1,
+        }
+    }
+}
+
+impl From<String> for TaskbarSize {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "small" => TaskbarSize::Small,
+            "large" => TaskbarSize::Large,
+            _ => TaskbarSize::default(),
+        }
+    }
+}
+
+impl From<TaskbarSize> for String {
+    fn from(size: TaskbarSize) -> Self {
+        match size {
+            TaskbarSize::Small => "small",
+            TaskbarSize::Medium => "medium",
+            TaskbarSize::Large => "large",
+        }
+        .into()
+    }
+}
+
 /// The taskbar monitor: live readings on the primary display's taskbar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -558,6 +605,18 @@ pub struct TaskbarMonitor {
     pub order: Vec<Metric>,
     pub place: TaskbarPlace,
     pub style: TaskbarStyle,
+    /// The text's size, for every style.
+    pub size: TaskbarSize,
+    /// One row of labels or two on a horizontal taskbar; the other styles
+    /// need two rows and ignore it.
+    pub rows: u8,
+    /// Values in their device's colour rather than the taskbar's own, in the
+    /// labels style (`false` by default, matching the taskbar text as the
+    /// other styles do).
+    pub colored: bool,
+    /// How opaque the monitor is, percent; one of `MONITOR_OPACITIES`. The
+    /// taskbar's own background always shows through.
+    pub opacity: u8,
     /// The display whose taskbar it sits on, by what keeps that display
     /// apart across restarts (its monitor's device path); empty for the
     /// primary display, whichever that is. While that display is away or
@@ -575,6 +634,10 @@ impl Default for TaskbarMonitor {
             order: Vec::new(),
             place: TaskbarPlace::default(),
             style: TaskbarStyle::default(),
+            size: TaskbarSize::default(),
+            rows: 2,
+            colored: false,
+            opacity: 100,
             display: String::new(),
         }
     }
@@ -610,6 +673,120 @@ pub enum UpdateRoute {
     Direct,
     /// Only the chosen proxy.
     Proxy,
+}
+
+/// Hardware identifiers and display name of a selectable graphics adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedAdapter {
+    pub vendor_id: u32,
+    pub device_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_sys_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci: Option<(u32, u32, u32)>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+impl SelectedAdapter {
+    /// Finds the matching adapter among `candidates`: exact PCI address and
+    /// device IDs first, then unique device IDs when moved to another slot.
+    pub fn select(&self, candidates: &[Self]) -> Option<usize> {
+        if let Some(pci) = self.pci {
+            if let Some(sub_sys_id) = self.sub_sys_id
+                && let Some(index) = candidates.iter().position(|c| {
+                    c.vendor_id == self.vendor_id
+                        && c.device_id == self.device_id
+                        && c.sub_sys_id == Some(sub_sys_id)
+                        && c.pci == Some(pci)
+                })
+            {
+                return Some(index);
+            }
+            if let Some(index) = candidates.iter().position(|c| {
+                c.vendor_id == self.vendor_id && c.device_id == self.device_id && c.pci == Some(pci)
+            }) {
+                return Some(index);
+            }
+        }
+        if let Some(sub_sys_id) = self.sub_sys_id {
+            let mut matches = candidates.iter().enumerate().filter(|(_, c)| {
+                c.vendor_id == self.vendor_id
+                    && c.device_id == self.device_id
+                    && c.sub_sys_id == Some(sub_sys_id)
+            });
+            if let Some((index, _)) = matches.next()
+                && matches.next().is_none()
+            {
+                return Some(index);
+            }
+        }
+        let mut matches = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.vendor_id == self.vendor_id && c.device_id == self.device_id);
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+}
+
+/// 1-based ordinal for each adapter whose `name` appears more than once among
+/// `adapters`, or `None` when its `name` is unique.
+pub fn adapter_ordinals(adapters: &[SelectedAdapter]) -> Vec<Option<usize>> {
+    let mut totals = std::collections::HashMap::<&str, usize>::new();
+    for adapter in adapters {
+        *totals.entry(adapter.name.as_str()).or_insert(0) += 1;
+    }
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    adapters
+        .iter()
+        .map(|adapter| {
+            if totals.get(adapter.name.as_str()).copied().unwrap_or(0) > 1 {
+                let next = seen.entry(adapter.name.as_str()).or_insert(0);
+                *next += 1;
+                Some(*next)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Which graphics adapter draws the interface while hardware acceleration is on.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GraphicsAdapter {
+    /// Follow the system's adapter order (including Windows Graphics Settings).
+    #[default]
+    Auto,
+    /// A specific hardware adapter.
+    Adapter(SelectedAdapter),
+}
+
+impl Serialize for GraphicsAdapter {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            GraphicsAdapter::Auto => serializer.serialize_str("auto"),
+            GraphicsAdapter::Adapter(adapter) => adapter.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for GraphicsAdapter {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match serde_json::Value::deserialize(d)? {
+            serde_json::Value::String(text) if text == "auto" => Ok(GraphicsAdapter::Auto),
+            value @ serde_json::Value::Object(_) => {
+                let adapter: SelectedAdapter =
+                    serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+                if adapter.vendor_id == 0 && adapter.device_id == 0 {
+                    return Err(serde::de::Error::custom("missing adapter device IDs"));
+                }
+                Ok(GraphicsAdapter::Adapter(adapter))
+            }
+            _ => Err(serde::de::Error::custom("unknown graphics adapter")),
+        }
+    }
 }
 
 /// Groups of settings in it (the monitors, what history records) are saved
@@ -667,6 +844,9 @@ pub struct Settings {
     pub kernel_sensors: bool,
     /// Check for updates in the background.
     pub update_check: bool,
+    /// Say in a Windows notification that an update waits while the window
+    /// is not the one in use; off, only the window says it once shown.
+    pub update_notify: bool,
     pub update_channel: UpdateChannel,
     pub update_route: UpdateRoute,
     /// GitHub proxy prefix, e.g. `https://gh-proxy.com/`.
@@ -677,6 +857,9 @@ pub struct Settings {
     /// Draw the interface with the graphics card; off, the system's software
     /// rasterizer draws it on the processor.
     pub hardware_acceleration: bool,
+    /// Which graphics card draws the interface while `hardware_acceleration` is on.
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub graphics_adapter: GraphicsAdapter,
 }
 
 impl Default for Settings {
@@ -706,11 +889,13 @@ impl Default for Settings {
             history_processes: Recording::default().processes,
             kernel_sensors: false,
             update_check: false,
+            update_notify: true,
             update_channel: UpdateChannel::default(),
             update_route: UpdateRoute::default(),
             update_proxy: crate::config::PROXY_PRESETS[0].into(),
             whats_new: true,
             hardware_acceleration: true,
+            graphics_adapter: GraphicsAdapter::default(),
         }
     }
 }
@@ -842,6 +1027,10 @@ impl Settings {
         if !MONITOR_OPACITIES.contains(&self.desktop_monitor.opacity) {
             self.desktop_monitor.opacity = 100;
         }
+        if !MONITOR_OPACITIES.contains(&self.taskbar_monitor.opacity) {
+            self.taskbar_monitor.opacity = 100;
+        }
+        self.taskbar_monitor.rows = self.taskbar_monitor.rows.clamp(1, 2);
     }
 
     /// The sampler's cadences while minimized and while in the tray.
@@ -872,6 +1061,8 @@ pub struct SettingsView<E> {
     /// Why the hotkey is not active (e.g. taken by another app).
     pub hotkey_error: Option<E>,
     pub default_hotkey: &'static str,
+    /// Usable hardware graphics adapters currently reported by the system.
+    pub graphics_adapters: Vec<SelectedAdapter>,
 }
 
 pub struct SettingsStore {
@@ -1091,6 +1282,7 @@ mod tests {
             TrayIcon::Load,
             TrayIcon::Share,
             TrayIcon::Number,
+            TrayIcon::Runner,
         ] {
             for menu in [TrayMenu::Panel, TrayMenu::Menu] {
                 let saved = Settings {
@@ -1144,10 +1336,26 @@ mod tests {
             [Metric::Disk, Metric::CpuPower, Metric::Cpu]
         );
         assert_eq!(newer.taskbar_monitor.style, TaskbarStyle::Labels);
+        // Settings without the later appearance fields show the defaults.
+        assert_eq!(newer.taskbar_monitor.size, TaskbarSize::Medium);
+        assert_eq!(newer.taskbar_monitor.rows, 2);
+        assert!(!newer.taskbar_monitor.colored);
+        assert_eq!(newer.taskbar_monitor.opacity, 100);
         assert!(newer.taskbar_monitor.display.is_empty());
         let styled: Settings =
             serde_json::from_str(r#"{"taskbarMonitor": {"style": "figures"}}"#).unwrap();
         assert_eq!(styled.taskbar_monitor.style, TaskbarStyle::Figures);
+        let sized: Settings = serde_json::from_str(
+            r#"{"taskbarMonitor": {"size": "large", "rows": 1, "colored": true, "opacity": 70}}"#,
+        )
+        .unwrap();
+        assert_eq!(sized.taskbar_monitor.size, TaskbarSize::Large);
+        assert_eq!(sized.taskbar_monitor.rows, 1);
+        assert!(sized.taskbar_monitor.colored);
+        assert_eq!(sized.taskbar_monitor.opacity, 70);
+        let unnamed: Settings =
+            serde_json::from_str(r#"{"taskbarMonitor": {"size": "huge"}}"#).unwrap();
+        assert_eq!(unnamed.taskbar_monitor.size, TaskbarSize::Medium);
         let capsules: Settings =
             serde_json::from_str(r#"{"taskbarMonitor": {"style": "capsules"}}"#).unwrap();
         assert_eq!(capsules.taskbar_monitor.style, TaskbarStyle::Capsules);
@@ -1194,12 +1402,30 @@ mod tests {
         assert_eq!(edited.desktop_monitor, DesktopMonitor::default());
         assert_eq!(edited.taskbar_monitor, TaskbarMonitor::default());
         assert!(!edited.close_to_tray);
-        // An opacity on offer nowhere reads as opaque.
+        // An opacity on offer nowhere reads as opaque, and rows clamp to 1..=2.
         let mut odd: Settings =
             serde_json::from_str(r#"{"desktopMonitor": {"opacity": 55, "locked": true}}"#).unwrap();
         odd.migrate();
         assert_eq!(odd.desktop_monitor.opacity, 100);
         assert!(odd.desktop_monitor.locked);
+        let mut dim: Settings =
+            serde_json::from_str(r#"{"taskbarMonitor": {"opacity": 55, "rows": 0}}"#).unwrap();
+        dim.migrate();
+        assert_eq!(dim.taskbar_monitor.opacity, 100);
+        assert_eq!(dim.taskbar_monitor.rows, 1);
+        for (input, expected) in [(0, 1), (1, 1), (2, 2), (3, 2), (255, 2)] {
+            dim.taskbar_monitor.rows = input;
+            dim.migrate();
+            assert_eq!(dim.taskbar_monitor.rows, expected);
+        }
+        // Sparse saving keeps non-default taskbar appearance fields intact.
+        let mut sparse = Settings::default();
+        sparse.taskbar_monitor.size = TaskbarSize::Small;
+        sparse.taskbar_monitor.rows = 1;
+        sparse.taskbar_monitor.colored = true;
+        sparse.taskbar_monitor.opacity = 60;
+        let restored: Settings = serde_json::from_slice(&saved(&sparse).unwrap()).unwrap();
+        assert_eq!(restored.taskbar_monitor, sparse.taskbar_monitor);
         // Everything round-trips.
         let saved = Settings {
             desktop_monitor: DesktopMonitor {
@@ -1227,6 +1453,10 @@ mod tests {
                 order: vec![Metric::Network, Metric::Memory],
                 place: TaskbarPlace::Start,
                 style: TaskbarStyle::Curves,
+                size: TaskbarSize::Large,
+                rows: 1,
+                colored: true,
+                opacity: 70,
                 display: r"\\?\DISPLAY#ACM0001#5&1&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
                     .into(),
             },
@@ -1306,16 +1536,80 @@ mod tests {
     }
 
     #[test]
+    fn update_notifications_are_on_until_turned_off() {
+        // Settings saved before the choice existed.
+        let old: Settings = serde_json::from_str(r#"{"updateCheck": true}"#).unwrap();
+        assert!(old.update_notify);
+        let saved: Settings = serde_json::from_str(r#"{"updateNotify": false}"#).unwrap();
+        assert!(!saved.update_notify);
+    }
+
+    #[test]
     fn hardware_acceleration_is_on_until_turned_off() {
         // Settings saved before the choice existed.
         let old: Settings = serde_json::from_str(r#"{"closeToTray": true}"#).unwrap();
         assert!(old.hardware_acceleration);
+        assert_eq!(old.graphics_adapter, super::GraphicsAdapter::Auto);
         let saved = Settings {
             hardware_acceleration: false,
             ..Settings::default()
         };
         let read: Settings = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
         assert!(!read.hardware_acceleration);
+    }
+
+    #[test]
+    fn graphics_adapter_omits_auto_default_and_round_trips_selected_card() {
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        let store = SettingsStore::load(path.clone());
+        store.update(|s| s.close_to_tray = false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("graphicsAdapter"));
+
+        let chosen = super::SelectedAdapter {
+            vendor_id: 0x10DE,
+            device_id: 0x28A0,
+            sub_sys_id: Some(0x17431043),
+            pci: Some((1, 0, 0)),
+            name: "Contoso RTX 4060 Laptop GPU".into(),
+        };
+        store
+            .update(|s| s.graphics_adapter = super::GraphicsAdapter::Adapter(chosen.clone()))
+            .unwrap();
+        let reloaded = SettingsStore::load(path.clone()).get();
+        assert_eq!(
+            reloaded.graphics_adapter,
+            super::GraphicsAdapter::Adapter(chosen.clone())
+        );
+
+        // Hand-edited invalid values fall back to Auto without losing other settings.
+        std::fs::write(&path, br#"{"closeToTray":false,"graphicsAdapter":123}"#).unwrap();
+        let lenient = SettingsStore::load(path).get();
+        assert!(!lenient.close_to_tray);
+        assert_eq!(lenient.graphics_adapter, super::GraphicsAdapter::Auto);
+        assert!(serde_json::from_str::<super::GraphicsAdapter>(r#"{}"#).is_err());
+
+        let second = super::SelectedAdapter {
+            pci: Some((65, 0, 0)),
+            ..chosen.clone()
+        };
+        let igpu = super::SelectedAdapter {
+            vendor_id: 0x1002,
+            device_id: 0x15BF,
+            sub_sys_id: Some(0x1F121043),
+            pci: Some((101, 0, 0)),
+            name: "Contoso Radeon 780M Graphics".into(),
+        };
+        assert_eq!(
+            super::adapter_ordinals(&[chosen.clone(), igpu.clone()]),
+            vec![None, None]
+        );
+        assert_eq!(
+            super::adapter_ordinals(&[chosen.clone(), second.clone(), igpu]),
+            vec![Some(1), Some(2), None]
+        );
+        assert_eq!(second.select(&[chosen, second.clone()]), Some(1));
     }
 
     #[test]

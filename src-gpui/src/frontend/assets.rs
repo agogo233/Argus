@@ -69,6 +69,8 @@ product_icons! {
     "InfoIcon" => Info,
     "TipIcon" => Lightbulb,
     "CopyIcon" => Copy,
+    "BugIcon" => Bug,
+    "DumpIcon" => FileDown,
     "EyeIcon" => Eye,
     "EyeOffIcon" => EyeOff,
     "AppIcon" | "GenericAppIcon" => AppWindow,
@@ -97,6 +99,7 @@ product_icons! {
     "ComponentsIcon" => Blocks,
     "DashboardIcon" => LayoutDashboard,
     "TimerIcon" => Timer,
+    "BellIcon" => Bell,
     "TransferIcon" => ArrowUpDown,
     "ByteUnitIcon" => Binary,
     // The filled one is the same outline, filled as it is loaded (`icon_path`).

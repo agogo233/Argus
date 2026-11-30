@@ -84,6 +84,7 @@
     "inputHint": "In-app shortcuts do not affect other apps. End-process shortcuts are inactive in text fields, dialogs and menus.",
     "disabled": "Not enabled",
     "navigation": "Switch pages",
+    "cyclePages": "Next / previous page",
     "pauseTitle": "Pause while held",
     "searchTitle": "Search processes",
     "search": "Go to process search. The / key also works when not typing, and on the Processes page typing a letter or digit starts a search.",
@@ -96,6 +97,10 @@
     "select": "Select the previous / next item",
     "page": "Select one page up / down",
     "ends": "Select the first / last item",
+    "selectRange": "Processes: extend the selection up / down",
+    "selectAll": "Processes: select all",
+    "pickRow": "Processes: add the item to the selection, or remove it",
+    "pickRange": "Processes: select every item from the one last clicked to this one",
     "expand": "Processes: collapse / expand a group or category, or select a parent / child",
     "details": "Processes: open details",
     "copyName": "Copy the name of the selection",
@@ -128,6 +133,8 @@
       "wheelText": "Zoom the time range; while showing the latest readings, the right edge stays",
       "shiftWheel": "Shift + wheel",
       "shiftWheelText": "Pan the time range and pause updates",
+      "ctrlClick": "Ctrl + click",
+      "shiftClick": "Shift + click",
       "double": "Double-click the chart",
       "doubleText": "Show the whole range",
       "navigator": "Drag the navigator",
@@ -226,6 +233,7 @@
       "notice": "The privileged service is damaged and can't start. See Settings → Permissions.",
       "view": "View"
     },
+    "stopped": "The privileged service stopped, so kernel sensor readings are unavailable. Start it again in Settings → Permissions.",
     "deletePending": "The service has been uninstalled. Windows finishes removing it once programs that show the service, such as the Services console, are closed; refresh the status to check. Restarting Windows also completes the removal.",
     "repair": {
       "title": "Repair the privileged service?",
@@ -283,6 +291,14 @@
       "title": "Hardware acceleration",
       "desc": "When off, the CPU draws the interface instead of the GPU, and CPU usage rises.",
       "error": "Couldn't change hardware acceleration: {error}"
+    },
+    "gpu": {
+      "title": "Rendering GPU",
+      "desc": "Choose which GPU draws the interface when hardware acceleration is on. Follows the system choice by default, and falls back to another available GPU if the selected GPU is unavailable.",
+      "auto": "Automatic",
+      "numbered": "{name} #{index}",
+      "unavailable": "{name} (unavailable)",
+      "error": "Couldn't change the rendering GPU: {error}"
     }
   },
   "data": {
@@ -534,6 +550,10 @@
     "star": {
       "title": "Star reminder",
       "desc": "Shows a card in the bottom-right corner of the window once a day, asking for a star on GitHub."
+    },
+    "notify": {
+      "title": "Notify me when an update is available",
+      "desc": "While the window is hidden in the system tray or not in front, a Windows notification announces new versions. Click it to see what's new. When off, only the window shows the notice."
     }
   },
   "about": {

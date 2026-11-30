@@ -126,6 +126,16 @@ impl Desktop {
             crate::shell::displays::set_test(displays);
             self.sync_monitors(cx);
         }
+        // The edge of the primary display the stand-in taskbars are on
+        // ("bottom", "top", "left", "right"): a vertical one on the left or
+        // right.
+        if let Some(edge) = control.get("taskbarEdge") {
+            assert!(
+                edge.as_str()
+                    .is_some_and(crate::shell::set_test_taskbar_edge),
+                "no taskbar edge {edge}"
+            );
+        }
         if let Some(change) = control.get("taskbarMonitor") {
             self.request(
                 "set_taskbar_monitor",
@@ -624,10 +634,47 @@ impl Desktop {
                 }
             }
         }
+        // `modifiers` ("ctrl", "shift" or "ctrl-shift"): the keys held through
+        // the step, as a Ctrl or Shift click on the process list picks rows.
+        // They are let go after what the step's input set off has run, as a
+        // key's release comes as input of its own: a table reports a click to
+        // the desktop after the input that made it.
+        let changed = |modifiers| {
+            PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                modifiers,
+                capslock: Default::default(),
+            })
+        };
+        let mut held = false;
+        if touch.is_none()
+            && !pointer.is_empty()
+            && let Some(keys) = step["modifiers"].as_str()
+        {
+            let modifiers = Modifiers {
+                control: keys.contains("ctrl"),
+                shift: keys.contains("shift"),
+                ..Default::default()
+            };
+            for input in &mut pointer {
+                match input {
+                    PlatformInput::MouseDown(event) => event.modifiers = modifiers,
+                    PlatformInput::MouseUp(event) => event.modifiers = modifiers,
+                    PlatformInput::MouseMove(event) => event.modifiers = modifiers,
+                    _ => {}
+                }
+            }
+            pointer.insert(0, changed(modifiers));
+            held = true;
+        }
         if !pointer.is_empty() {
             window.defer(cx, move |window, cx| {
                 for input in pointer {
                     window.dispatch_event(input, cx);
+                }
+                if held {
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(changed(Modifiers::default()), cx);
+                    });
                 }
             });
             // An idle window would hold the input until its next frame.
@@ -792,7 +839,23 @@ impl Desktop {
                 "cpuTemperatureHistory":{"recentSamples":temperature.len().min(60),"recentMissing":temperature.iter().rev().take(60).filter(|(_,value)|value.is_none()).count(),"last":temperature.last().and_then(|(_,value)|*value)},
                 "systemBackdrop":crate::platform::supports_backdrop(),"backgroundAlpha":theme::Palette::current(cx).background.a,
                 "graphics":{"softwareRequested":gpui_kit::gpui::windows_software_rendering_requested(),
-                    "software":window.gpu_specs().map(|specs| specs.is_software_emulated)},
+                    "software":window.gpu_specs().map(|specs| specs.is_software_emulated),
+                    "requestedAdapter":match gpui_kit::gpui::windows_graphics_request() {
+                        gpui_kit::gpui::WindowsGraphicsRequest::Auto => json!("auto"),
+                        gpui_kit::gpui::WindowsGraphicsRequest::Software => json!("software"),
+                        gpui_kit::gpui::WindowsGraphicsRequest::Adapter(target) => json!({
+                            "vendorId": target.vendor_id,
+                            "deviceId": target.device_id,
+                            "subSysId": target.sub_sys_id,
+                            "pci": target.pci,
+                        }),
+                    },
+                    "adapter":window.windows_graphics_adapter().map(|target| json!({
+                        "vendorId": target.vendor_id,
+                        "deviceId": target.device_id,
+                        "subSysId": target.sub_sys_id,
+                        "pci": target.pci,
+                    }))},
                 "userGroups":{"mode":self.user_grouping().key(),"grouped":self.user_groups().is_some(),
                     "users":model::UserGroups::new(values(&self.snapshot["sessions"])).users(),
                     "headings":self.rows.iter().filter(|row|row.user.is_some()).map(|row|json!({"key":row.key,"title":row.title,"count":row.raw["entryCount"],"expanded":row.expanded})).collect::<Vec<_>>()},
@@ -816,6 +879,13 @@ impl Desktop {
                 "aboutScroll":{"max":about_max,"offset":about_offset,"canScroll":about_max > 0.5,
                     "atEnd":about_max > 0.5 && (about_offset-about_max).abs() < 0.5},
                 "settingsScrollY":f32::from(self.settings_rail.scroll.max_offset().y),"settingsTop":self.settings_rail.scroll.top_item(),"sections":self.section_rail_state()});
+            // The rows picked together with the selected one (`picks`).
+            layout["pickedRows"] = json!(
+                self.picked_rows()
+                    .iter()
+                    .map(|row| row.title.as_str())
+                    .collect::<Vec<_>>()
+            );
             let watch_lanes = self.watch_lanes_inspect();
             layout["watch"] = json!(self.data.get("processWatch").map(|watch| json!({
                 "pid": watch["pid"],
@@ -833,6 +903,8 @@ impl Desktop {
             layout["tableCsv"] =
                 json!(self.options.fixture.as_ref().and(self.data.get("tableCsv")));
             layout["caption"] = json!({"keepOnTop":self.keeps_on_top(),"keepOnTopIsClient":keep_on_top_is_client,"underCaptionsDrags":under_captions_drags});
+            let (level, tab_icons) = self.bar_state();
+            layout["pageBar"] = json!({"level":level,"tabIcons":tab_icons});
             println!("{layout}");
         }
         if self.options.fixture.is_some()

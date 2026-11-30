@@ -146,5 +146,105 @@
     "commandLine": "command line",
     "details": "details",
     "version": "version number"
+  },
+  "dump": {
+    "writing": "Creating a memory dump file of {name}…",
+    "done": "Memory dump file of {name} created",
+    "failed": "Couldn't create a memory dump file of {name}. {error}",
+    "error": {
+      "accessDenied": "Access to {name} was denied. Run Argus as administrator to create its memory dump file; protected processes can't be dumped.",
+      "accessDeniedPrivileged": "{name} is protected by Windows, so its memory dump file can't be created.",
+      "notFound": "{name} has already exited.",
+      "refused": "A memory dump file can't be created for {name}."
+    }
+  },
+  "debug": {
+    "title": "Debug {name}?",
+    "body": "{debugger} will attach to PID {pid}. The process may pause while it is debugged and may exit when debugging ends; unsaved data will be lost.",
+    "started": "Started {debugger} for {name}.",
+    "failed": "Couldn't debug {name}. {error}",
+    "error": {
+      "accessDenied": "Access to {name} was denied. Run Argus as administrator to debug it; protected processes can't be debugged.",
+      "accessDeniedPrivileged": "{name} is protected by Windows and can't be debugged.",
+      "notFound": "{name} has already exited.",
+      "refused": "{name} can't be debugged: while it is paused, the screen or Argus stops responding.",
+      "critical": "{name} is a critical system process. If it exits when debugging ends, Windows crashes, so the action was blocked.",
+      "criticalityUnknown": "Could not check whether {name} is a critical system process. Debugging was blocked."
+    }
+  },
+  "selection": {
+    "end": {
+      "title": {
+        "one": "End {count} selected process?",
+        "other": "End {count} selected processes?"
+      },
+      "body": "Includes {names}. Unsaved data will be lost.",
+      "done": {
+        "one": "Ended {count} process.",
+        "other": "Ended {count} processes."
+      }
+    },
+    "suspend": {
+      "title": {
+        "one": "Suspend {count} selected process?",
+        "other": "Suspend {count} selected processes?"
+      },
+      "body": "Includes {names}. They stop until they are resumed. Their windows stop responding and network connections may time out; some programs (games, apps with anti-cheat or self-protection) may fail.",
+      "on": {
+        "failed": "Couldn't suspend the selected processes",
+        "done": {
+          "one": "Suspended {count} process.",
+          "other": "Suspended {count} processes."
+        }
+      },
+      "off": {
+        "failed": "Couldn't resume the selected processes",
+        "done": {
+          "one": "Resumed {count} process.",
+          "other": "Resumed {count} processes."
+        }
+      }
+    },
+    "priority": {
+      "confirmTitle": {
+        "one": "Set {count} selected process to Realtime priority?",
+        "other": "Set {count} selected processes to Realtime priority?"
+      },
+      "failed": "Couldn't change the priority of the selected processes",
+      "done": {
+        "one": "The priority of {count} process has been set to “{priority}”.",
+        "other": "The priority of {count} processes has been set to “{priority}”."
+      }
+    },
+    "ioPriority": {
+      "failed": "Couldn't change the I/O priority of the selected processes. {error}",
+      "done": {
+        "one": "The I/O priority of {count} process has been set to “{priority}”.",
+        "other": "The I/O priority of {count} processes has been set to “{priority}”."
+      }
+    },
+    "memoryPriority": {
+      "failed": "Couldn't change the memory priority of the selected processes. {error}",
+      "done": {
+        "one": "The memory priority of {count} process has been set to “{priority}”.",
+        "other": "The memory priority of {count} processes has been set to “{priority}”."
+      }
+    },
+    "efficiency": {
+      "on": {
+        "failed": "Couldn't turn on Efficiency mode for the selected processes",
+        "done": {
+          "one": "Turned on Efficiency mode for {count} process.",
+          "other": "Turned on Efficiency mode for {count} processes."
+        }
+      },
+      "off": {
+        "failed": "Couldn't turn off Efficiency mode for the selected processes",
+        "done": {
+          "one": "Turned off Efficiency mode for {count} process.",
+          "other": "Turned off Efficiency mode for {count} processes."
+        }
+      }
+    }
   }
 }

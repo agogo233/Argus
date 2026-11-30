@@ -8,11 +8,12 @@
   "tray": {
     "icon": {
       "title": "Tray icon",
-      "desc": "Trend shows the latest CPU samples as columns, Share lights a grid of dots for the current usage, and Number shows the percentage. All turn amber from 80%.",
+      "desc": "Trend shows the latest CPU samples as columns, Share lights a grid of dots for the current usage, and Number shows the percentage; all three turn amber from 80%. Runner moves the cat at a pace set by CPU usage and colors it by memory use: amber from 70%, red from 90%.",
       "logo": "App icon",
       "load": "Trend",
       "share": "Share",
-      "number": "Number"
+      "number": "Number",
+      "runner": "Runner"
     },
     "card": {
       "title": "Hover card",
@@ -208,7 +209,7 @@
     "desc": "Shows the chosen readings on the taskbar. A click shows or hides the window; a right-click opens a panel to change the style and the readings shown.",
     "place": {
       "title": "Position",
-      "desc": "“Left side” applies only to the Windows 11 taskbar with centered buttons. Otherwise the monitor appears next to the tray.",
+      "desc": "“Left side” applies only to the Windows 11 taskbar with centered buttons, and means the top of a vertical taskbar. Otherwise the monitor appears next to the tray.",
       "tray": "Next to tray",
       "start": "Left side"
     },
@@ -231,6 +232,29 @@
     "panel": {
       "settings": "Component settings…",
       "hide": "Turn off taskbar monitor"
+    },
+    "rows": {
+      "title": "Rows",
+      "desc": "Arranges labels in two rows or one on a horizontal taskbar; a low taskbar always uses one.",
+      "two": "Two rows",
+      "one": "One row"
+    },
+    "color": {
+      "title": "Value color",
+      "desc": "Values in Labels match the taskbar text by default, or use each device's color; high values still turn amber.",
+      "ink": "Plain",
+      "tone": "Colored"
+    },
+    "size": {
+      "title": "Text size",
+      "desc": "Size of text, curve tiles and capsules on the taskbar, across all four styles.",
+      "small": "Small",
+      "medium": "Medium",
+      "large": "Large"
+    },
+    "opacity": {
+      "title": "Opacity",
+      "desc": "Opacity of the monitor's text and tiles. Its window draws no background, so the taskbar always shows through."
     }
   },
   "planned": {

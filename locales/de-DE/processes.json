@@ -428,6 +428,9 @@
     "suspend": "Prozess anhalten",
     "resume": "Prozess fortsetzen",
     "addRule": "Regel hinzufügen",
+    "debug": "Debuggen",
+    "createDump": "Speicherabbilddatei erstellen",
+    "dumpCredentials": "Enthält Anmeldeinformationen",
     "copyPid": "PID kopieren",
     "copyPidWhat": "PID",
     "copyColumn": "„{column}“ kopieren",
@@ -528,5 +531,21 @@
     "ignored": "Ressourcenlecks in {name} werden nicht mehr angezeigt. In den Einstellungen wiederherstellbar.",
     "undo": "Rückgängig",
     "settings": "Einstellungen für Leckhinweise"
+  },
+  "selection": {
+    "end": {
+      "one": "{count} ausgewählten Prozess beenden",
+      "other": "{count} ausgewählte Prozesse beenden"
+    },
+    "names": {
+      "one": "{names} ({count} Element)",
+      "other": "{names} und weitere, insgesamt {count} Elemente"
+    },
+    "count": {
+      "one": "{count} Element ausgewählt",
+      "other": "{count} Elemente ausgewählt"
+    },
+    "items": "Ausgewählte Elemente ({count})",
+    "only": "Nur dieses Element auswählen"
   }
 }

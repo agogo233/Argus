@@ -424,6 +424,9 @@
     "suspend": "プロセスの中断",
     "resume": "プロセスの再開",
     "addRule": "ルールを追加",
+    "debug": "デバッグ",
+    "createDump": "メモリ ダンプ ファイルの作成",
+    "dumpCredentials": "サインイン資格情報を保持",
     "copyPid": "PIDをコピー",
     "copyPidWhat": "PID",
     "copyColumn": "「{column}」をコピー",
@@ -521,5 +524,12 @@
     "ignored": "{name} のリソース リークは表示されなくなります。設定で元に戻せます",
     "undo": "元に戻す",
     "settings": "リークの通知設定"
+  },
+  "selection": {
+    "end": "選択した {count} 件のプロセスを終了",
+    "names": "{names} など {count} 件",
+    "count": "{count} 件を選択中",
+    "items": "選択した項目（{count}）",
+    "only": "この項目だけを選択"
   }
 }

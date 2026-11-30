@@ -6,7 +6,7 @@
 
 **Быстрый, современный и информативный диспетчер задач для Windows**
 
-[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [Français](README.fr.md) · **Русский**
+[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · **Русский**
 
 [![Сайт и демо](https://img.shields.io/static/v1?label=%F0%9F%8C%90+%D0%A1%D0%B0%D0%B9%D1%82+%D0%B8+%D0%B4%D0%B5%D0%BC%D0%BE&message=argustask.com&color=2563eb&style=for-the-badge)](https://argustask.com/ru/)
 
@@ -76,7 +76,7 @@ Argus обращается к нативным API Windows напрямую из
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Замена Диспетчера задач</b><br>Можно <a href="docs/architecture/task-manager.md">заменить Диспетчер задач Windows</a> —описание на китайском— и открывать Argus по <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Esc</kbd>; запуск новых задач и перезапуск Проводника</td>
-<td width="50%" valign="top"><b>Внешний вид и языки</b><br>Фон Mica, цвет акцента и светлая или тёмная тема по Windows; 8 языков интерфейса</td>
+<td width="50%" valign="top"><b>Внешний вид и языки</b><br>Фон Mica, цвет акцента и светлая или тёмная тема по Windows; 9 языков интерфейса</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><b>Обновления в приложении</b><br>Стабильный и бета-каналы, загрузка в фоне, список изменений в приложении</td>
@@ -93,7 +93,7 @@ Argus обращается к нативным API Windows напрямую из
 Последняя стабильная версия и контрольные суммы SHA-256 доступны на [официальной странице загрузки](https://argustask.com/ru/download/). Все версии находятся в [GitHub Releases](https://github.com/Ray-lea/Argus/releases).
 
 | Файл | Описание |
-|---|---|
+| --- | --- |
 | `Argus_<version>_x64-setup.exe` / `Argus_<version>_arm64-setup.exe` | **Установщик, рекомендуется.** Устанавливает программу для всех пользователей в `Program Files`. Установка и обновления требуют разрешения администратора. Поддерживает обновления из приложения. |
 | `Argus_<version>_x64.exe` / `Argus_<version>_arm64.exe` | **Портативная версия.** Отдельный исполняемый файл с общими настройками и историей для портативной и установленной версий. Автоматическое обновление не поддерживается. |
 | `SHA256SUMS.txt` | Контрольные суммы SHA-256 файлов выпуска. |
@@ -133,8 +133,9 @@ Argus обращается к нативным API Windows напрямую из
 ## 🔑 Сочетания клавиш
 
 | Действие | Клавиши |
-|---|---|
+| --- | --- |
 | Переключить страницу | <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>Ctrl</kbd>+<kbd>9</kbd> |
+| Следующая / предыдущая страница | <kbd>Ctrl</kbd>+<kbd>Tab</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> |
 | Найти процесс | <kbd>Ctrl</kbd>+<kbd>F</kbd> |
 | Временно приостановить обновление | Удерживать <kbd>Ctrl</kbd>, отпустить для продолжения; страницы «Процессы» и «Производительность» |
 | Открыть подробности | <kbd>Enter</kbd> |
@@ -150,7 +151,8 @@ Argus обращается к нативным API Windows напрямую из
 Подробная документация написана на китайском. [Онлайн-документация](https://argustask.com/docs/) содержит материалы для стабильной версии и версии в разработке.
 
 | Документ | Содержание |
-|---|---|
+| --- | --- |
+| [Начало работы](docs/start/quick-start.md) | Быстрый старт, знакомство с Argus, установка и обновление, сравнение с Диспетчером задач Windows |
 | [Руководство пользователя](docs/guide/README.md) | Интерфейс и действия, область уведомлений и сочетания клавиш, параметры, источники и ограничения данных оборудования |
 | [Руководство разработчика](docs/development/README.md) | Среда и команды, сборка и кэши, базовые показатели и измерение производительности |
 | [Архитектура](docs/architecture/README.md) | Слои системы, потоки данных, технологии и ответственность модулей |
@@ -204,7 +206,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io/), certifi
 Argus использует следующие проекты с открытым исходным кодом:
 
 | Проект | Назначение |
-|---|---|
+| --- | --- |
 | [GPUI Kit](https://gpui-kit.com/) | Нативные компоненты интерфейса, окна, таблицы и графики |
 | [windows-rs](https://github.com/microsoft/windows-rs) | Привязки Rust к нативным API Windows |
 | [Biome](https://biomejs.dev/), [NSIS](https://nsis.sourceforge.io/) | Проверки при разработке и создание пакетов Windows |

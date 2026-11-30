@@ -84,7 +84,8 @@ const monitor = (keys: string[]) => ({
 });
 export const initialWidgets = {
   section: "托盘",
-  icon: "走势",
+  // The app icon, as in the app since 0.7.0 (settings.rs `TrayIcon` default).
+  icon: "应用图标",
   card: true,
   trayMenu: "快捷面板",
   closeToTray: true,
@@ -100,7 +101,14 @@ export const initialWidgets = {
     through: false,
     opacity: 100,
   },
-  taskbar: { ...monitor(["cpu", "memoryPercent", "net"]), place: "托盘旁" },
+  taskbar: {
+    ...monitor(["cpu", "memoryPercent", "net"]),
+    place: "托盘旁",
+    size: "中",
+    rows: "两行",
+    color: "单色",
+    opacity: 100,
+  },
 };
 export type WidgetPrefs = typeof initialWidgets;
 export function setWidgets(patch: Partial<WidgetPrefs>) {

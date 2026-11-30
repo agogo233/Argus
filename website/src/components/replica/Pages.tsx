@@ -1109,7 +1109,7 @@ function NumberBox({
   );
 }
 
-// "显示或隐藏 Argus" (settings.rs `hotkey_card`): its keys, Change and the
+// "显示或隐藏 Argus" (settings/hotkey.rs `hotkey_card`): its keys, Change and the
 // switch. Change opens a drawer under them that records the next combination,
 // saved once its keys are let go; Esc cancels, Backspace turns it off.
 const defaultHotkey = ["Ctrl", "Alt", "Esc"];
@@ -1308,10 +1308,13 @@ export function Settings({
     hotkey: true,
     windowMotion: true,
     hardwareAcceleration: true,
+    graphicsAdapter: "auto",
     autoUpdate: true,
+    updateNotify: true,
     whatsNew: true,
     star: true,
     bits: false,
+    byteUnit: "traditional",
     startPage: "processes",
     trayPage: "current",
     minimized: 5000,
@@ -1332,7 +1335,7 @@ export function Settings({
     setValues((v) => ({ ...v, [key]: value }));
   const intervals = [500, 1000, 2000, 5000].map((ms) => ({ value: ms, label: `每 ${ms / 1000} 秒` }));
   const slow = backgroundIntervals.map((ms) => ({ value: ms, label: `每 ${ms / 1000} 秒` }));
-  // Under 5 s only after a warning (settings.rs `background_select`).
+  // Under 5 s only after a warning (settings/data.rs `background_select`).
   const minimized = (ms: number) =>
     ms >= 5000
       ? set("minimized", ms)
@@ -1588,6 +1591,22 @@ export function Settings({
               onChange={(v) => set("hardwareAcceleration", v)}
             />
           </Setting>
+          <Setting
+            icon="gpu"
+            title="渲染 GPU"
+            desc="指定硬件加速使用的 GPU。默认跟随系统选择；所选 GPU 不可用时自动换用其他可用 GPU。"
+          >
+            <Select
+              context="gpu"
+              label="渲染 GPU"
+              value={values.graphicsAdapter}
+              onChange={(v) => set("graphicsAdapter", v)}
+              options={[
+                { value: "auto", label: "自动" },
+                ...gpus.map((g) => ({ value: g.id, label: g.model })),
+              ]}
+            />
+          </Setting>
         </section>
         <section>
           <h2>数据与历史</h2>
@@ -1610,6 +1629,19 @@ export function Settings({
                 value: minutes,
                 label: minutes ? `${minutes} 分钟后` : "从不",
               }))}
+            />
+          </Setting>
+          {/* Kept as chosen: the demo's readings stay in the traditional units. */}
+          <Setting icon="binary" title="字节单位" desc="内存、存储容量与传输速率等以字节计的数值采用的单位。比特速率始终按 1000 进位。">
+            <Select
+              label="字节单位"
+              value={values.byteUnit}
+              onChange={(v) => set("byteUnit", v)}
+              options={[
+                { value: "iec", label: "二进制 IEC（1 MiB = 1024 KiB）" },
+                { value: "si", label: "十进制 SI（1 MB = 1000 KB）" },
+                { value: "traditional", label: "传统风格（1 MB = 1024 KB）" },
+              ]}
             />
           </Setting>
           <Setting
@@ -1707,6 +1739,9 @@ export function Settings({
           </Setting>
           <Setting icon="timer" title="自动检查更新" desc="每天检查一次，新版本在后台下载，安装前需手动确认。">
             <Switch state label="自动检查更新" checked={values.autoUpdate} onChange={(v) => set("autoUpdate", v)} />
+          </Setting>
+          <Setting icon="bell" title="有新版本时发送通知" desc="窗口隐藏在托盘或未处于前台时，通过 Windows 通知提示新版本，单击通知可查看更新内容。关闭后仅在窗口中提示。">
+            <Switch state label="有新版本时发送通知" checked={values.updateNotify} onChange={(v) => set("updateNotify", v)} />
           </Setting>
           <Setting icon="notes" title="更新后显示更新内容" desc="关闭后仅在右下角提示已更新。">
             <Button onClick={onWhatsNew}>查看本版本更新</Button>

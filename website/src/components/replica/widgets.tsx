@@ -29,7 +29,7 @@ export function localRect(el: Element) {
 export const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 // The screen's refresh rate, from the median of 16 frames (60 until measured):
-// the curve choices name their frame rates with it (settings.rs `chart_select`).
+// the curve choices name their frame rates with it (settings/animation.rs `chart_select`).
 export function useRefreshRate() {
   const [hz, setHz] = useState(60);
   useEffect(() => {
@@ -124,6 +124,7 @@ export function Segments<T extends string>({
   label,
   className,
   iconsOnly,
+  i18n,
 }: {
   items: SegItem<T>[];
   value: T;
@@ -131,6 +132,7 @@ export function Segments<T extends string>({
   label: string;
   className?: string;
   iconsOnly?: boolean;
+  i18n?: string;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const [pill, setPill] = useState<{ x: number; w: number; moving: boolean } | null>(null);
@@ -167,6 +169,7 @@ export function Segments<T extends string>({
       className={"a-seg" + (iconsOnly ? " is-icons" : "") + (className ? " " + className : "")}
       role="radiogroup"
       aria-label={label}
+      data-i18n={i18n}
       data-ready={pill ? "" : undefined}
     >
       {pill && (
@@ -185,12 +188,13 @@ export function Segments<T extends string>({
           aria-label={iconsOnly ? item.label : undefined}
           tabIndex={item.value === value ? 0 : -1}
           title={item.title ?? (iconsOnly ? item.label : undefined)}
+          data-i18n={i18n}
           data-tour={item.tour}
           onClick={() => onChange(item.value)}
           onKeyDown={(event) => keys(event, index)}
         >
           {item.icon && <Icon name={item.icon} />}
-          {item.label && <span>{item.label}</span>}
+          {item.label && <span data-i18n={i18n}>{item.label}</span>}
         </button>
       ))}
     </div>
@@ -340,7 +344,7 @@ export function Select<T extends string | number>({
 }
 
 /*
- * One feature, one card (settings.rs `feature`): what it is and its state on
+ * One feature, one card (settings/cards.rs `feature`): what it is and its state on
  * top; below a hairline, what it reports beside what can be done, stacked
  * where the buttons need the width.
  */

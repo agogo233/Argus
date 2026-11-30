@@ -280,6 +280,8 @@ pub(super) struct Frame {
     horizontal: ScrollHandle,
     rows: usize,
     selection: gpui_kit::component::table::TableSelection,
+    /// The rows picked together with the selected one.
+    picked: Rc<HashSet<usize>>,
     right_clicked: Option<usize>,
     /// Whether the rows fill the list's height (the component's `is_filled`).
     filled: bool,
@@ -334,6 +336,7 @@ impl Frame {
             horizontal: state.horizontal_scroll_handle.as_ref().clone(),
             rows,
             selection: state.selection(),
+            picked: delegate.picked.clone(),
             right_clicked: state.right_clicked_row(),
             filled: height > px(0.) && height <= px(ROW_HEIGHT) * rows as f32,
             name: if columns > 0 { width(0) } else { px(0.) },
@@ -383,10 +386,11 @@ impl Frame {
                 .position(|(origin, width)| *origin + *width > edge)
                 .unwrap_or(self.widths.len())
         };
-        // Up to the column the viewport ends in; the component draws one
-        // more past it, which its clip hides.
+        // Up to the column the viewport ends in, and one more past it as the
+        // component draws: that one shows in the empty column's space after
+        // the list (`render_last_empty_col`) when it starts there.
         let first = ends_past(viewport.start);
-        let last = (ends_past(viewport.end) + 1)
+        let last = (ends_past(viewport.end) + 2)
             .min(self.widths.len())
             .max(first);
         let lane = Lane {
@@ -449,7 +453,8 @@ fn row(
     cx: &mut Context<TableState<NativeTable>>,
 ) -> AnyElement {
     use gpui_kit::component::table::TableSelection;
-    let selected = frame.selection == TableSelection::Row(index);
+    // Rows picked together are drawn as the selected one (`picks`).
+    let selected = frame.selection == TableSelection::Row(index) || frame.picked.contains(&index);
     let right_clicked = frame.right_clicked == Some(index);
     let bordered = selected || index + 1 != frame.rows || !frame.filled;
     let mut tr = state.delegate_mut().render_tr(index, window, cx);
@@ -602,8 +607,8 @@ impl Element for Cells {
         let rest = snapped(px(ROW_INSET * 2.));
         let list_right = (row_width - rest).max(name_width);
         let after_name = point(px(name_width / scale), px(0.)) + bounds.origin;
-        // Where the row's virtual list of cells would be, and what its cells
-        // would be clipped to as they prepaint.
+        // Where the row's virtual list of cells would be: the viewport the
+        // columns scroll in.
         let list = Bounds::new(
             after_name,
             size(
@@ -613,6 +618,13 @@ impl Element for Cells {
         );
         let content = Bounds::from_corners(list.origin, list.bottom_right());
         let lane = frame.lane(bounds, content);
+        // What the cells are clipped to: the component's list does not clip
+        // them, the box around it and the empty column after it does, so the
+        // column the list ends in shows on into that column's space.
+        let clip = Bounds::new(
+            after_name,
+            size(px((row_width - name_width) / scale), px(row_height / scale)),
+        );
 
         let table = frame.table.clone();
         let (mut name, cells) = table.update(cx, |state, cx| {
@@ -645,7 +657,7 @@ impl Element for Cells {
         // snaps to the device pixels by itself, and it is as wide as its
         // column's width snaps to.
         let cell_height = round_half_toward_zero(f32::from(content.size.height) * scale);
-        let cells = window.with_content_mask(Some(ContentMask { bounds: list }), |window| {
+        let cells = window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             cells
                 .into_iter()
                 .map(|(scrolled, cell)| {
@@ -703,10 +715,7 @@ impl Element for Cells {
         });
         Drawn {
             name,
-            lane: Bounds::new(
-                after_name,
-                size(px((row_width - name_width) / scale), px(row_height / scale)),
-            ),
+            lane: clip,
             cells,
         }
     }

@@ -21,9 +21,9 @@ use serde::Serialize;
 use crate::hotkey::HotkeyError;
 use crate::sampler::Control;
 use crate::settings::{
-    BACKGROUND_INTERVALS, DeskGrouping, DeskLayout, DeskStyle, Language, MONITOR_OPACITIES, Metric,
-    Reading, SettingsStore, SettingsView, TaskbarPlace, TaskbarStyle, Theme, TrayIcon, TrayMenu,
-    UpdateChannel, UpdateRoute,
+    BACKGROUND_INTERVALS, DeskGrouping, DeskLayout, DeskStyle, GraphicsAdapter, Language,
+    MONITOR_OPACITIES, Metric, Reading, SettingsStore, SettingsView, TaskbarPlace, TaskbarSize,
+    TaskbarStyle, Theme, TrayIcon, TrayMenu, UpdateChannel, UpdateRoute,
 };
 use crate::updater::{self, UpdateStatus};
 use crate::{AppState, HistoryDir, shell};
@@ -432,6 +432,53 @@ pub fn set_suspended(
     result
 }
 
+/// Writes a full memory dump of a process instance to the temporary folder,
+/// as Task Manager's "Create memory dump file" does, and returns its path.
+/// Acts with Argus's own rights: the privileged service writes no dumps.
+pub fn create_dump(
+    state: State<'_, AppState>,
+    pid: u32,
+    create_time: i64,
+) -> Result<String, ActionError> {
+    action_result(
+        "create memory dump",
+        if state.elevated {
+            "local elevated"
+        } else {
+            "local"
+        },
+        guarded(state.elevated, argus_core::dump::create(pid, create_time)),
+    )
+    .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// The file name of the debugger registered for crashing programs, which the
+/// process menu offers as Task Manager's "Debug" does; None without one.
+pub fn registered_debugger() -> Option<String> {
+    argus_core::debugger::registered()
+}
+
+/// Starts the registered debugger on a process instance, with Argus's own
+/// rights (`argus_core::debugger::attach`).
+pub fn debug_process(
+    state: State<'_, AppState>,
+    pid: u32,
+    create_time: i64,
+) -> Result<(), ActionError> {
+    action_result(
+        "debug process",
+        if state.elevated {
+            "local elevated"
+        } else {
+            "local"
+        },
+        guarded(
+            state.elevated,
+            argus_core::debugger::attach(pid, create_time),
+        ),
+    )
+}
+
 /// Opens Explorer with the file selected.
 pub fn reveal_in_explorer(path: String) -> Result<(), String> {
     if !std::path::Path::new(&path).exists() {
@@ -447,19 +494,24 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
 }
 
 fn settings_view(app: &crate::native_runtime::Host) -> SettingsView {
+    settings_view_with(app, false)
+}
+
+fn settings_view_with(app: &crate::native_runtime::Host, refresh_gpus: bool) -> SettingsView {
     let store = app.state::<SettingsStore>();
     SettingsView {
         settings: store.get(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         hotkey_error: crate::hotkey::error(app),
         default_hotkey: crate::settings::DEFAULT_HOTKEY,
+        graphics_adapters: crate::settings::list_graphics_adapters(refresh_gpus),
     }
 }
 
 pub fn get_settings(app: crate::native_runtime::Host) -> SettingsView {
     autostart::repair_once(&app.package_info().name);
     crate::admin::follow_layout_once(&app.config().identifier);
-    settings_view(&app)
+    settings_view_with(&app, true)
 }
 
 pub fn privileged_service_status() -> Result<ServiceStatus, String> {
@@ -545,18 +597,46 @@ pub fn set_whats_new(
     Ok(settings_view(&app))
 }
 
+/// Whether a Windows notification says that an update waits.
+pub fn set_update_notify(
+    app: crate::native_runtime::Host,
+    enabled: bool,
+) -> Result<SettingsView, String> {
+    app.state::<SettingsStore>()
+        .update(|s| s.update_notify = enabled)
+        .map_err(|e| e.to_string())?;
+    Ok(settings_view(&app))
+}
+
 /// Draws the interface with the graphics card or, turned off, with the
 /// system's software rasterizer. The open windows change renderer in place.
 pub fn set_hardware_acceleration(
     app: crate::native_runtime::Host,
     enabled: bool,
 ) -> Result<SettingsView, String> {
-    app.state::<SettingsStore>()
+    let updated = app
+        .state::<SettingsStore>()
         .update(|s| s.hardware_acceleration = enabled)
         .map_err(|e| e.to_string())?;
     log::info!("hardware acceleration set; enabled={enabled}");
-    gpui_kit::gpui::set_windows_software_rendering(!enabled);
-    Ok(settings_view(&app))
+    crate::settings::apply_graphics_settings(&updated);
+    Ok(settings_view_with(&app, true))
+}
+
+/// Selects which hardware graphics adapter draws the interface while hardware
+/// acceleration is on. The open windows move to the selected adapter in place.
+pub fn set_graphics_adapter(
+    app: crate::native_runtime::Host,
+    adapter: GraphicsAdapter,
+) -> Result<SettingsView, String> {
+    let log_id = crate::settings::graphics_adapter_log(&adapter);
+    let updated = app
+        .state::<SettingsStore>()
+        .update(|s| s.graphics_adapter = adapter)
+        .map_err(|e| e.to_string())?;
+    log::info!("graphics adapter set; adapter={log_id}");
+    crate::settings::apply_graphics_settings(&updated);
+    Ok(settings_view_with(&app, true))
 }
 
 /// Records that the first start of this version has been dealt with, so what
@@ -684,6 +764,7 @@ pub fn set_desktop_monitor(
 
 /// The taskbar monitor's settings; each one given changes, and the monitor
 /// follows at once.
+#[allow(clippy::too_many_arguments)]
 pub fn set_taskbar_monitor(
     app: crate::native_runtime::Host,
     enabled: Option<bool>,
@@ -691,8 +772,15 @@ pub fn set_taskbar_monitor(
     order: Option<Vec<Metric>>,
     place: Option<TaskbarPlace>,
     style: Option<TaskbarStyle>,
+    size: Option<TaskbarSize>,
+    rows: Option<u8>,
+    colored: Option<bool>,
+    opacity: Option<u8>,
     display: Option<String>,
 ) -> Result<SettingsView, String> {
+    if opacity.is_some_and(|value| !MONITOR_OPACITIES.contains(&value)) {
+        return Err(tr!("app.invalidRequest"));
+    }
     let saved = app
         .state::<SettingsStore>()
         .update(|s| {
@@ -711,6 +799,18 @@ pub fn set_taskbar_monitor(
             }
             if let Some(style) = style {
                 monitor.style = style;
+            }
+            if let Some(size) = size {
+                monitor.size = size;
+            }
+            if let Some(rows) = rows {
+                monitor.rows = rows.clamp(1, 2);
+            }
+            if let Some(colored) = colored {
+                monitor.colored = colored;
+            }
+            if let Some(opacity) = opacity {
+                monitor.opacity = opacity;
             }
             if let Some(display) = display {
                 monitor.display = display;
@@ -1233,7 +1333,7 @@ pub fn open_repository() -> Result<(), String> {
 }
 
 /// The website's page at `path` in the language `locale`: Simplified Chinese
-/// at the root, every other language under its own folder.
+/// at the root and every other language in its own folder.
 fn website_page(homepage: &str, locale: argus_core::i18n::Locale, path: &str) -> String {
     use argus_core::i18n::Locale;
     let folder = match locale {
@@ -1243,6 +1343,7 @@ fn website_page(homepage: &str, locale: argus_core::i18n::Locale, path: &str) ->
         Locale::EsEs => "/es",
         Locale::DeDe => "/de",
         Locale::JaJp => "/ja",
+        Locale::KoKr => "/ko",
         Locale::FrFr => "/fr",
         Locale::RuRu => "/ru",
     };
@@ -1892,13 +1993,16 @@ mod tests {
             website_page("https://argustask.com/", Locale::ZhTw, "/download/"),
             "https://argustask.com/zh-TW/download/"
         );
-        // Every other language has a folder of its own, named apart.
+        // Every language has its own address.
         let pages = Locale::ALL
             .iter()
             .map(|locale| website_page("https://argustask.com", *locale, "/download/"))
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(pages.len(), Locale::ALL.len());
-        assert!(pages.contains("https://argustask.com/en/download/"));
+        assert_eq!(
+            website_page("https://argustask.com", Locale::KoKr, "/download/"),
+            "https://argustask.com/ko/download/"
+        );
     }
 
     #[test]
