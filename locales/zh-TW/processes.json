@@ -416,8 +416,7 @@
     "open": "在「效能」中檢視{device}",
     "diskActive": "活動 {value}%",
     "netTitle": "接收 / 傳送",
-    "netRates": "收 {received} 發 {sent}",
-    "acpiTemperature": "ACPI 熱區溫度"
+    "netRates": "收 {received} 發 {sent}"
   },
   "memoryScope": {
     "vital": "整台電腦的已用實體記憶體為總量減去可用記憶體，包含使用中與已修改的記憶體。",
@@ -523,5 +522,12 @@
     "count": "已選取 {count} 項",
     "items": "所選項目（{count}）",
     "only": "僅選取此項"
+  },
+  "window": {
+    "label": "視窗",
+    "bringToFront": "移至前景",
+    "restore": "還原",
+    "minimize": "最小化",
+    "maximize": "最大化"
   }
 }

@@ -1,5 +1,9 @@
 //! Windows integration stays outside the GPUI view model.
-use crate::{AppState, Options, native_runtime::Host, sampler::Control};
+use crate::{
+    Options,
+    native_runtime::{Host, HostEvent},
+    sampler::Control,
+};
 use gpui_kit::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -38,14 +42,14 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
             argus_service::admin::window_relaunch(&host.config().identifier, hwnd);
             crate::window_motion::install(hwnd);
             crate::activation::install(hwnd);
+            if !options.test {
+                crate::window_picker::install(host, hwnd);
+            }
         }
-        crate::shell::apply_theme(
-            host,
-            host.state::<crate::settings::SettingsStore>().get().theme,
-        );
+        crate::shell::apply_theme(host, host.settings().get().theme);
 
         let hwnd = native.hwnd().expect("native window").0 as isize;
-        host.state::<AppState>()
+        host.app()
             .sampler
             .send(Control::SetWindowProbe(Box::new(move || {
                 crate::shell::sampling_state(windows::Win32::Foundation::HWND(hwnd as _))
@@ -56,15 +60,9 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
         if !options.test || crate::shell::test_tray_delay().is_some() {
             let _ = crate::shell::build_tray(host);
         }
-        crate::shell::apply_taskbar_monitor(
-            host,
-            &host
-                .state::<crate::settings::SettingsStore>()
-                .get()
-                .taskbar_monitor,
-        );
+        crate::shell::apply_taskbar_monitor(host, &host.settings().get().taskbar_monitor);
         if options.hidden {
-            crate::shell::started_hidden(host.state::<AppState>().task_manager_start);
+            crate::shell::started_hidden(host.app().task_manager_start);
         }
     }
     if let Err(error) = crate::instance::install(host, |app, args| {
@@ -77,7 +75,7 @@ pub(crate) fn attach_window(host: &Host, options: &Options, window: &mut Window,
         }
         argus_service::admin::acknowledge(&args);
         if argus_service::taskmgr::ready::queue(&args) {
-            let _ = app.emit("argus-taskmgr-ready", ());
+            app.emit(HostEvent::TaskManagerReady);
         } else if !args.iter().any(|arg| arg == "--hidden") {
             crate::shell::show_main(app);
         }
@@ -107,6 +105,19 @@ pub(crate) fn is_dark(theme: crate::settings::Theme) -> bool {
 }
 pub(crate) fn system_motion() -> bool {
     crate::shell::animations_enabled()
+}
+/// Placement state of `pid`'s front-most taskbar window, or `None` when none
+/// is available.
+pub(crate) fn process_window_state(pid: u32) -> Option<argus_core::app_windows::WindowState> {
+    argus_core::app_windows::state(pid)
+}
+/// Starts the crosshair window picker session on the main window.
+pub(crate) fn start_window_picker(host: &Host) {
+    crate::window_picker::start(host);
+}
+/// Cancels an active crosshair window picker session.
+pub(crate) fn cancel_window_picker(host: &Host) {
+    crate::window_picker::cancel(host);
 }
 /// The longest time between the two clicks of a double-click.
 pub(crate) fn double_click_time() -> std::time::Duration {

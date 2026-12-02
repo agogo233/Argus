@@ -42,18 +42,6 @@ pub(crate) fn from_wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// Offset between the Windows epoch (1601) and the Unix epoch, in 100 ns ticks.
-const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
-
-/// Converts a Windows timestamp in 100 ns ticks to Unix milliseconds (0 stays 0).
-pub(crate) fn ticks_to_unix_ms(ticks: i64) -> i64 {
-    if ticks <= EPOCH_DIFF_100NS {
-        0
-    } else {
-        (ticks - EPOCH_DIFF_100NS) / 10_000
-    }
-}
-
 pub(crate) fn filetime_ticks(ft: FILETIME) -> i64 {
     (((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64) as i64
 }
@@ -78,6 +66,13 @@ impl AlignedBuf {
         if bytes > self.len() {
             self.data.resize(bytes.div_ceil(8), 0);
         }
+    }
+
+    pub fn reset_to(&mut self, bytes: usize) {
+        let words = bytes.div_ceil(8);
+        self.data.clear();
+        self.data.shrink_to(words);
+        self.data.resize(words, 0);
     }
 
     pub fn as_mut_ptr(&mut self) -> *mut core::ffi::c_void {

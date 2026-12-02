@@ -121,7 +121,7 @@
 各控制的取值：
 
 - `data`：`{ "键": 值 }`，顶层键如 `services`、`info`、`updates`。
-- `sample`：`{ "at"?, "set"? }`。`at` 为相对当前时刻的毫秒数；`set` 以 JSON Pointer 为键改写字段，指不到的路径被忽略。
+- `sample`：`{ "at"?, "set"? }`。`at` 为相对当前时刻的毫秒数；`set` 以 JSON Pointer 为键改写字段，指不到的路径被忽略。模拟快照中，`appWindow` 为 `true` 的进程另可设 `windowState`（`normal`、`minimized` 或 `maximized`，省略时为 `normal`），用于核对进程右键菜单的**窗口**子菜单。
 - `hold`：`{ "command", "cache"?, "args"? }`。
 - `resolve`：`{ "command", "ok", "value" }`，经正常的完成路径更新界面。
 - `restored`：`{ "from", "firstShow", "awayMs" }`，用于核对页面策略。
@@ -166,6 +166,7 @@
 | `taskbarEdge` | 把替身任务栏放到主显示器的某一边 |
 | `nativeResize` | 同步调整主窗口的原生客户区；仅模拟快照 |
 | `restoreWindow` | 写入窗口位置并经正式的恢复路径应用；仅模拟快照 |
+| `pickWindow` | 驱动页面栏的窗口拾取状态或注入一次拾取结果；仅模拟快照 |
 
 各控制的取值与限制：
 
@@ -176,6 +177,7 @@
 - `taskbarEdge`：`bottom`（默认）、`top`、`left` 或 `right`，任务栏监控随之附着；其他值使测试实例中止。左右两侧为垂直任务栏，托盘在底部，隐藏的 `Start` 窗口在中部偏上（按钮居中时从那里开始）。
 - `nativeResize`：`[宽, 高]`，各 64–8192。
 - `restoreWindow`：`{ "rect": [左, 上, 右, 下], "maximized" }`，主窗口须仍处于隐藏。
+- `pickWindow`：`start`（或 `true`）、`cancel`（或 `false`）、`clicked`，或 `{ "pid", "createTime"? }`。模拟快照不启用原生鼠标捕获与窗口置底，由此核对准星按钮状态、单击提示及跨页定位行为。
 
 `taskbarPanelDrag` 中，类别名称写作 `["kinds", "name", <类别>]`，类别整行写作 `["kinds", "", <类别>]`，读数写作 `["chips/<类别>", <设备标签序号>, <读数>]`。
 
@@ -235,7 +237,7 @@
 | `dialog` | 最上层对话框的种类、标题、位置与滚动，没有对话框时为 `null` |
 | `toasts` | 正在显示的通知文字 |
 | `star` | Star 提醒卡片是否显示，以及提醒是否开启 |
-| `pageBar` | 页面栏的紧凑等级，以及顶部导航的选项卡是否只显示图标 |
+| `pageBar` | 页面栏的紧凑等级、顶部选项卡是否只显示图标、窗口拾取是否进行中及准星按钮是否位于**更多操作**左侧 |
 | `caption` | **置顶显示**是否开启、置顶按钮是否属于客户区，以及标题栏按钮下方能否拖动窗口 |
 | `device` | 性能页选中的设备标识 |
 | `performance` | 性能页列出与隐藏的设备及顺序、CPU 图表的视图与核心网格、内核时间与磁盘详情 |

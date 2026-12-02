@@ -66,6 +66,12 @@ test("a frontend file runs its step files; one no rule names runs localization",
   assert.deepEqual(stepFilesFor("src-gpui/src/frontend/something_new.rs"), ["localization"]);
   // Every file of a page split into a folder runs that page's step files.
   assert.deepEqual(stepFilesFor("src-gpui/src/frontend/pages/settings/hotkey.rs"), ["section-rail", "service-damaged", "hardware-acceleration", "history-settings"]);
+  assert.deepEqual(stepFilesFor("src-gpui/src/frontend/welcome/update_reader.rs"), ["update-reader"]);
+  assert.deepEqual(stepFilesFor("src-gpui/src/frontend/welcome/onboarding.rs"), ["portable-notice"]);
+  assert.deepEqual(stepFilesFor("src-gpui/src/frontend/dialogs/frame.rs"), ["localization"]);
+  assert.deepEqual(stepFilesFor("src-gpui/src/frontend/charts/sprites.rs"), ["performance-menus", "cpu-cores", "gpu-low-power", "desk-live"]);
+  assert.deepEqual(stepFilesFor("src-gpui/src/frontend/pages/performance/cpu.rs"), ["performance-menus", "cpu-cores", "device-order", "gpu-low-power"]);
+  assert.deepEqual(stepFilesFor("src-gpui/src/frontend/state.rs"), ["localization", "status-rate", "nav-icons", "window-picker"]);
   // The byte unit setting is a card of the data section.
   assert.deepEqual(stepFilesFor("src-gpui/src/frontend/pages/settings/data.rs"), ["section-rail", "service-damaged", "hardware-acceleration", "history-settings", "byte-units"]);
   assert.deepEqual(stepFilesFor("tools/window-probe/steps/header-menu.json"), ["header-menu"]);
@@ -84,8 +90,14 @@ test("the interface's logic outside GPUI runs the step files of the module that 
     ["crates/argus-view-logic/src/model.rs", "src-gpui/src/frontend/model.rs"],
     ["crates/argus-view-logic/src/model/sensor_layout.rs", "src-gpui/src/frontend/model.rs"],
     ["crates/argus-view-logic/src/prefs.rs", "src-gpui/src/frontend/prefs.rs"],
+    ["crates/argus-view-logic/src/monitor_projection.rs", "src-gpui/src/frontend/monitors.rs"],
+    ["crates/argus-view-logic/src/units.rs", "src-gpui/src/frontend/units.rs"],
   ])
     assert.deepEqual(stepFilesFor(moved), stepFilesFor(old), moved);
+  assert.deepEqual(
+    stepFilesFor("crates/argus-view-logic/src/disk_health_sheet.rs"),
+    ["disk-details-layout", "disk-details-held", "disk-counters-unavailable"],
+  );
 });
 
 test("the lock file checks the whole workspace and the notices", () => {

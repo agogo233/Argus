@@ -445,8 +445,7 @@
     "open": "View {device} in Performance",
     "diskActive": "Active {value}%",
     "netTitle": "R: received, S: sent",
-    "netRates": "R: {received} S: {sent}",
-    "acpiTemperature": "ACPI thermal-zone temperature"
+    "netRates": "R: {received} S: {sent}"
   },
   "memoryScope": {
     "vital": "System-wide physical memory usage is total minus available memory. It includes in-use and modified memory.",
@@ -547,5 +546,12 @@
     },
     "items": "Selected items ({count})",
     "only": "Select only this item"
+  },
+  "window": {
+    "label": "Window",
+    "bringToFront": "Bring to front",
+    "restore": "Restore",
+    "minimize": "Minimize",
+    "maximize": "Maximize"
   }
 }

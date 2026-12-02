@@ -40,6 +40,7 @@ pub(super) struct ChartComposition {
     used_since_hide: bool,
     filter: Option<Filter>,
     backdrop_scan: Option<backdrop::Scan>,
+    scan_pool: Option<backdrop::ScanPool>,
     sparse_unavailable: bool,
     bars: Vec<(BarKey, IDCompositionSurface)>,
     foreground: Option<(FrameKey, ForegroundTexture)>,
@@ -226,7 +227,8 @@ struct CompositingAdapter {
 /// device draws them only when their content changes. `None` without such an
 /// adapter.
 fn compositing_adapter(device: &IDXGIDevice, hwnd: HWND) -> Option<CompositingAdapter> {
-    let software = |desc: &DXGI_ADAPTER_DESC1| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+    let software =
+        |desc: &DXGI_ADAPTER_DESC1| desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
     let found = |desc: DXGI_ADAPTER_DESC1, software_device| CompositingAdapter {
         luid: desc.AdapterLuid,
         dedicated_memory: desc.DedicatedVideoMemory as u64,
@@ -954,6 +956,7 @@ impl Filter {
 fn bar_sheet(
     comp: &IDCompositionDevice,
     devices: &DirectXRendererDevices,
+    globals: &mut DirectXGlobalElements,
     pipeline: &mut PipelineState<Quad>,
     key: BarKey,
     template: Quad,
@@ -986,22 +989,24 @@ fn bar_sheet(
                 .ClearView(&view, &[0.; 4], Some(&[rect]));
             ctx.OMSetRenderTargets(Some(&[Some(view)]), None);
             ctx.RSSetViewports(Some(&[viewport(0., 0., desc.Width, desc.Height)]));
-            let global =
-                create_constant_buffer::<GlobalParams>(&devices.device)?.context("bar viewport")?;
+            let global = globals
+                .global_params_buffer
+                .as_ref()
+                .context("bar viewport")?;
+            globals.last_params = None;
             update_buffer(
                 ctx,
-                &global,
+                global,
                 &[GlobalParams {
                     viewport_size: [desc.Width as f32, desc.Height as f32],
                     ..Default::default()
                 }],
             )?;
-            ctx.VSSetConstantBuffers(0, Some(&[Some(global.clone())]));
-            ctx.PSSetConstantBuffers(0, Some(&[Some(global)]));
-            let batch =
-                create_constant_buffer::<BatchParams>(&devices.device)?.context("bar batch")?;
-            update_batch_start(ctx, &batch, 0)?;
-            ctx.VSSetConstantBuffers(1, Some(&[Some(batch)]));
+            ctx.VSSetConstantBuffers(0, Some(slice::from_ref(&globals.global_params_buffer)));
+            ctx.PSSetConstantBuffers(0, Some(slice::from_ref(&globals.global_params_buffer)));
+            let batch = globals.batch_params.legacy.as_ref().context("bar batch")?;
+            update_batch_start(ctx, batch, 0)?;
+            ctx.VSSetConstantBuffers(1, Some(slice::from_ref(&globals.batch_params.legacy)));
             let mut quads = Vec::with_capacity((key.height * BAR_PHASES) as usize);
             for n in 1..=key.height * BAR_PHASES {
                 let left = (offset.x as u32 + n % BAR_PHASES * key.width) as f32;
@@ -1211,22 +1216,17 @@ impl DirectXRenderer {
                 &devices.device_context,
                 &batches,
             )?;
-            for (index, batch) in batches.iter().enumerate() {
-                self.globals.batch_params.active = index;
-                match batch {
-                    PrimitiveBatch::Quads(range) => self.draw_quads(range.start, range.len()),
-                    PrimitiveBatch::Underlines(range) => {
-                        self.draw_underlines(range.start, range.len())
-                    }
-                    PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                        self.draw_monochrome_sprites(*texture_id, range.start, range.len())
-                    }
-                    PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                        self.draw_polychrome_sprites(*texture_id, range.start, range.len())
-                    }
-                    _ => anyhow::bail!("unsupported cached foreground batch"),
-                }?;
-            }
+            anyhow::ensure!(
+                batches.iter().all(|b| matches!(
+                    b,
+                    PrimitiveBatch::Quads(_)
+                        | PrimitiveBatch::Underlines(_)
+                        | PrimitiveBatch::MonochromeSprites { .. }
+                        | PrimitiveBatch::PolychromeSprites { .. }
+                )),
+                "unsupported cached foreground batch"
+            );
+            self.draw_batches(&local, &batches, 0..batches.len())?;
             Ok(())
         })();
         let resources = self.resources.as_mut().context("foreground resources")?;
@@ -1246,12 +1246,22 @@ impl DirectXRenderer {
         Ok(foreground)
     }
 
+    #[cfg(test)]
     pub(super) fn plan_chart_backdrop(
-        &self,
+        &mut self,
         scene: &Scene,
         background: WindowBackgroundAppearance,
     ) -> Option<BackdropPatch> {
-        let comp = self.direct_composition.as_ref()?;
+        self.plan_chart_backdrop_cached(scene, background, &mut None)
+    }
+
+    pub(super) fn plan_chart_backdrop_cached(
+        &mut self,
+        scene: &Scene,
+        background: WindowBackgroundAppearance,
+        cached_stationary: &mut Option<Option<scene_cache::Snapshot>>,
+    ) -> Option<BackdropPatch> {
+        let comp = self.direct_composition.as_mut()?;
         let tree = comp.charts.tree.as_ref()?;
         let next = key(scene, self.width, self.height, background)?;
         if tree.key == next
@@ -1267,19 +1277,22 @@ impl DirectXRenderer {
         {
             return None;
         }
-        let stationary = scene_cache::Snapshot::stationary(scene)?;
-        let scene_cache::Repair::Region(rect) = stationary.repair(
-            tree.stationary.as_ref()?,
-            self.width,
-            self.height,
-            &self.fresh,
-        )?
+        let stationary = match cached_stationary.take() {
+            Some(cached) => cached?,
+            None => scene_cache::Snapshot::stationary(scene)?,
+        };
+        let Some(scene_cache::Repair::Region(rect)) = tree
+            .stationary
+            .as_ref()
+            .and_then(|prev| stationary.repair(prev, self.width, self.height, &self.fresh))
         else {
+            *cached_stationary = Some(Some(stationary));
             return None;
         };
         if tree.clips.iter().any(|r| {
             rect.left < r.right && r.left < rect.right && rect.top < r.bottom && r.top < rect.bottom
         }) {
+            *cached_stationary = Some(Some(stationary));
             return None;
         }
         Some(BackdropPatch {
@@ -1328,7 +1341,7 @@ impl DirectXRenderer {
             .direct_composition
             .take()
             .context("chart backdrop commit")?;
-        let updated = self.update_chart_tree_with(scene, background, &mut comp, true);
+        let updated = self.update_chart_tree_with(scene, background, &mut comp, true, &mut None);
         self.direct_composition = Some(comp);
         let updated = updated?;
         if updated {
@@ -1457,22 +1470,44 @@ impl DirectXRenderer {
     pub(crate) fn release_hidden_chart_layers(&mut self) -> Result<bool> {
         self.atlas.finish_page_updates(false);
         self.release_path_targets();
+        self.retired = None;
+        self.local = Scene::default();
+        self.local_batches = Vec::new();
+        self.scroll_seen = Default::default();
+        self.scroll_seq = 0;
+        self.fresh = Default::default();
+        self.globals.batch_params.release_idle();
+        if let Some(devices) = &self.devices {
+            self.pipelines.shrink_idle(&devices.device)?;
+            unsafe {
+                devices
+                    .device_context
+                    .VSSetShaderResources(0, Some(&[None, None]));
+                devices
+                    .device_context
+                    .PSSetShaderResources(0, Some(&[None, None, None, None]));
+            }
+        }
         if let Some(r) = self.resources.as_mut() {
-            r.prefix_snapshot = None;
-            r.forget_frames();
+            // Drop cached full-window prefix/scroll textures and CPU snapshots
+            // regardless of whether chart layers ran on the last visible page.
+            r.prefix_view = None;
+            r.prefix = None;
+            r.spare = Vec::new();
+            r.scroll_scratch = Default::default();
+            r.forget();
         }
         let Some(comp) = &mut self.direct_composition else {
             return Ok(false);
         };
+        comp.flat = None;
         // A full paint just before hiding may already have detached the tree.
         // Its releases still need to reach the compositor before the idle period.
         comp.charts.backdrop_scan = None;
         comp.charts.foreground = None;
         comp.charts.foreground_overlay = None;
         let had_overlay = comp.overlay.is_some();
-        if !comp.charts.used_since_hide && !had_overlay {
-            return Ok(false);
-        }
+        let need_force_render = comp.charts.used_since_hide || comp.charts.active() || had_overlay;
         if comp.charts.active() || had_overlay {
             unsafe {
                 comp.comp_target.SetRoot(comp.swap_visual.as_ref())?;
@@ -1481,36 +1516,38 @@ impl DirectXRenderer {
         }
         comp.overlay = None;
         comp.charts.deactivate();
-        comp.charts.bars.clear();
-        if let Some(r) = self.resources.as_mut() {
-            // The next visible draw must reconstruct the entire swap-chain buffer.
-            r.prefix_view = None;
-            r.prefix = None;
-            r.forget();
-        }
-        if let Some(devices) = &self.devices {
+        comp.charts.bars = Vec::new();
+        comp.charts.dynamic_pool = Vec::new();
+        if need_force_render {
             unsafe {
-                devices
-                    .device_context
-                    .PSSetShaderResources(2, Some(&[None]));
+                comp.comp_device.Commit()?;
             }
         }
-        unsafe {
-            comp.comp_device.Commit()?;
-        }
         comp.charts.used_since_hide = false;
-        Ok(true)
+        Ok(need_force_render)
     }
 
+    #[cfg(test)]
     pub(super) fn update_chart_tree(
         &mut self,
         scene: &Scene,
         background: WindowBackgroundAppearance,
     ) -> Result<bool> {
+        self.update_chart_tree_cached(scene, background, &mut None)
+    }
+
+    pub(super) fn update_chart_tree_cached(
+        &mut self,
+        scene: &Scene,
+        background: WindowBackgroundAppearance,
+        cached_stationary: &mut Option<Option<scene_cache::Snapshot>>,
+    ) -> Result<bool> {
+        self.release_expired_scroll_copy();
         let Some(mut comp) = self.direct_composition.take() else {
             return Ok(false);
         };
-        let result = self.update_chart_tree_with(scene, background, &mut comp, false);
+        let result =
+            self.update_chart_tree_with(scene, background, &mut comp, false, cached_stationary);
         self.direct_composition = Some(comp);
         result
     }
@@ -1521,6 +1558,7 @@ impl DirectXRenderer {
         background: WindowBackgroundAppearance,
         comp: &mut DirectComposition,
         commit_background: bool,
+        cached_stationary: &mut Option<Option<scene_cache::Snapshot>>,
     ) -> Result<bool> {
         let Some(tree) = &mut comp.charts.tree else {
             return Ok(false);
@@ -1542,12 +1580,17 @@ impl DirectXRenderer {
             if tree.key.order != next_key.order
                 || tree.key.size != next_key.size
                 || tree.key.opaque != next_key.opaque
-                || !tree
-                    .stationary
-                    .as_ref()
-                    .zip(scene_cache::Snapshot::stationary(scene))
-                    .is_some_and(|(a, b)| b.matches(a, &self.fresh))
             {
+                return Ok(false);
+            }
+            let current_stationary = scene_cache::Snapshot::stationary(scene);
+            let matched = tree
+                .stationary
+                .as_ref()
+                .zip(current_stationary.as_ref())
+                .is_some_and(|(a, b)| b.matches(a, &self.fresh));
+            if !matched {
+                *cached_stationary = Some(current_stationary);
                 return Ok(false);
             }
             if comp.charts.dynamic_budget == Some(tree.key) {
@@ -1623,15 +1666,25 @@ impl DirectXRenderer {
         Ok(true)
     }
 
+    #[cfg(test)]
     pub(super) fn install_chart_tree(
         &mut self,
         scene: &Scene,
         background: WindowBackgroundAppearance,
     ) -> Result<bool> {
+        self.install_chart_tree_cached(scene, background, &mut None)
+    }
+
+    pub(super) fn install_chart_tree_cached(
+        &mut self,
+        scene: &Scene,
+        background: WindowBackgroundAppearance,
+        cached_stationary: &mut Option<Option<scene_cache::Snapshot>>,
+    ) -> Result<bool> {
         let Some(mut comp) = self.direct_composition.take() else {
             return Ok(false);
         };
-        let result = self.install_chart_tree_with(scene, background, &mut comp);
+        let result = self.install_chart_tree_with(scene, background, &mut comp, cached_stationary);
         self.direct_composition = Some(comp);
         result
     }
@@ -1641,6 +1694,7 @@ impl DirectXRenderer {
         scene: &Scene,
         background: WindowBackgroundAppearance,
         comp: &mut DirectComposition,
+        cached_stationary: &mut Option<Option<scene_cache::Snapshot>>,
     ) -> Result<bool> {
         let Some(key) = key(scene, self.width, self.height, background) else {
             return Ok(false);
@@ -2021,13 +2075,18 @@ impl DirectXRenderer {
                     return Ok(false);
                 }
             }
-            let filter = comp.charts.filter.as_ref().context("chart filter")?;
-            let pending = &mut comp.charts.backdrop_scan;
-            if !pending
+            let ChartComposition {
+                ref filter,
+                ref mut backdrop_scan,
+                ref mut scan_pool,
+                ..
+            } = comp.charts;
+            let filter = filter.as_ref().context("chart filter")?;
+            if !backdrop_scan
                 .as_ref()
                 .is_some_and(|s| s.key == key && s.regions == scan_regions)
             {
-                *pending = Some(backdrop::Scan::start(
+                *backdrop_scan = Some(backdrop::Scan::start(
                     key,
                     scan_regions,
                     &devices,
@@ -2035,9 +2094,10 @@ impl DirectXRenderer {
                     &prefix_view,
                     strip_foreground,
                     foreground_origin,
+                    scan_pool,
                 )?);
             }
-            let result = pending
+            let result = backdrop_scan
                 .as_ref()
                 .context("chart backdrop scan")?
                 .poll(&devices.device_context)?;
@@ -2045,7 +2105,7 @@ impl DirectXRenderer {
                 comp.charts.skipped = None;
                 return Ok(false);
             };
-            *pending = None;
+            *backdrop_scan = None;
             let Some(regions) = regions else {
                 if diagnostics() {
                     println!(
@@ -2436,8 +2496,14 @@ impl DirectXRenderer {
                         let k = BarKey::new(bar, &q).context("bar geometry")?;
                         if !charts.bars.iter().any(|(key, _)| *key == k) {
                             self.pipelines.uploaded_revision = None;
-                            let bitmap =
-                                bar_sheet(dev, &devices, &mut self.pipelines.quad_pipeline, k, q)?;
+                            let bitmap = bar_sheet(
+                                dev,
+                                &devices,
+                                &mut self.globals,
+                                &mut self.pipelines.quad_pipeline,
+                                k,
+                                q,
+                            )?;
                             charts.bars.push((k, bitmap));
                         }
                         let bitmap = &charts
@@ -2529,11 +2595,14 @@ impl DirectXRenderer {
                 image_bytes, untrimmed_bytes, key.revision
             );
         }
+        let stationary = cached_stationary
+            .take()
+            .unwrap_or_else(|| scene_cache::Snapshot::stationary(scene));
         charts.output = output;
         charts.tree = Some(Tree {
             key,
             layers,
-            stationary: scene_cache::Snapshot::stationary(scene),
+            stationary,
             bar_count: scene.retained_bars.len(),
             clips: chart_clips,
             overlay_covers_backdrop: grouped_foreground && foreground_split.is_none(),
@@ -2715,6 +2784,7 @@ impl ChartComposition {
         self.dynamic_budget = None;
         self.dynamic_pool.clear();
         self.backdrop_scan = None;
+        self.scan_pool = None;
         self.foreground = None;
         self.foreground_overlay = None;
         self.grouped_foreground = None;
@@ -2727,22 +2797,38 @@ impl ChartComposition {
     pub(super) fn moving_tree(&self) -> bool {
         self.tree.is_some()
     }
+    pub(super) fn is_software(&self) -> bool {
+        self.software_device
+    }
     pub(super) fn disable(&mut self) {
         self.dynamic_budget = None;
         self.dynamic_pool.clear();
         self.backdrop_scan = None;
+        self.scan_pool = None;
         self.foreground = None;
         self.foreground_overlay = None;
         self.grouped_foreground = None;
         self.unavailable = true;
         self.bars.clear();
     }
+    pub(super) fn release_transient(&mut self) {
+        self.backdrop_scan = None;
+        self.scan_pool = None;
+        self.foreground = None;
+        self.foreground_overlay = None;
+        self.dynamic_pool = Vec::new();
+    }
     pub(super) fn deactivate(&mut self) {
         self.dynamic_budget = None;
         self.dynamic_pool.clear();
+        self.dynamic_pool.shrink_to(8);
+        self.backdrop_scan = None;
+        self.scan_pool = None;
         self.foreground = None;
         self.foreground_overlay = None;
         self.grouped_foreground = None;
+        self.bars.clear();
+        self.bars.shrink_to(16);
         self.output = None;
         self.tree = None;
         self.skipped = None;

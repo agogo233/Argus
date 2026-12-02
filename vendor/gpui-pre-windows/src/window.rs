@@ -1071,6 +1071,10 @@ impl PlatformWindow for WindowsWindow {
         self.state.frame_demand.request();
     }
 
+    fn schedule_frame_after_vblanks(&self, vblanks: u8) {
+        self.state.frame_demand.request_after_vblanks(vblanks);
+    }
+
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
         self.state.callbacks.input.set(Some(callback));
     }
@@ -1173,6 +1177,22 @@ impl PlatformWindow for WindowsWindow {
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.state.renderer.borrow().sprite_atlas()
+    }
+
+    fn trim_idle_resources(&self) {
+        if self.0.visibility() != WindowVisibility::Hidden {
+            return;
+        }
+        self.state.renderer.borrow().flush_spare_atlas_pages();
+        unsafe {
+            PostMessageW(
+                Some(self.0.platform_window_handle),
+                WM_GPUI_TRIM_IDLE_DEVICE,
+                WPARAM(self.0.validation_number),
+                LPARAM(0),
+            )
+            .log_err();
+        }
     }
 
     fn get_raw_handle(&self) -> HWND {

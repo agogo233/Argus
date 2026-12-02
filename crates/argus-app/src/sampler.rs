@@ -3,24 +3,37 @@
 
 use std::io;
 use std::path::PathBuf;
+#[cfg(any(windows, test))]
 use std::sync::Arc;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::{Duration, Instant};
+#[cfg(any(windows, test))]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
+#[cfg(any(windows, test))]
+use std::time::Instant;
 
 use crate::channel::Channel;
-use argus_core::history::{self, HistoryRecorder};
+#[cfg(windows)]
+use argus_core::Collector;
+use argus_core::Snapshot;
+use argus_core::history;
+#[cfg(any(windows, test))]
+use argus_core::history::HistoryRecorder;
+#[cfg(windows)]
 use argus_core::power::PowerTracker;
-use argus_core::watch::{SeriesQuery, WatchAction, WatchError, WatchRecorder, WatchView};
-use argus_core::{Collector, Snapshot};
+use argus_core::watch::{WatchAction, WatchError, WatchRecorder, WatchView};
+#[cfg(windows)]
 use argus_service::{DiskClient, NetworkClient, RuleRunner, SensorClient};
 
 /// Shortest window over which CPU percentages are still meaningful.
+#[cfg(any(windows, test))]
 const MIN_SAMPLE_GAP: Duration = Duration::from_millis(250);
 /// Cadence while the window is minimized or in the tray until the settings
 /// say otherwise: history and the process rules keep going, and the first
 /// frame after showing is fresh, at a fraction of the cost.
 pub const BACKGROUND_INTERVAL: Duration = Duration::from_secs(5);
 /// Cadence while the view is paused, for history and the rules.
+#[cfg(any(windows, test))]
 const PAUSED_INTERVAL: Duration = Duration::from_secs(5);
 pub const DEFAULT_INTERVAL: Duration = Duration::from_millis(1000);
 
@@ -38,6 +51,7 @@ type Probe = Box<dyn Fn() -> WindowState + Send>;
 /// Publish an action's refresh once a native process query that started after
 /// it is accepted. Cached rows and late pre-action replies
 /// must not consume it, even when their enclosing snapshot is newly built.
+#[cfg(any(windows, test))]
 fn publish_refresh(pending: &mut Option<Instant>, observed: Option<Instant>) -> bool {
     let Some(requested) = *pending else {
         return false;
@@ -80,55 +94,53 @@ pub enum Control {
         dir: PathBuf,
         keep_observation: bool,
     },
-    /// Deletes the history in this folder; replies once the files are gone.
-    /// Goes through this thread so no frame is being written meanwhile.
-    ClearHistory(PathBuf, Sender<io::Result<()>>),
     Watch(
         PathBuf,
         WatchAction,
         Sender<Result<Option<WatchView>, WatchError>>,
     ),
-    /// One observed run's readings over a window, for the observation page.
-    WatchSeries(
-        PathBuf,
-        SeriesQuery,
-        Sender<Result<history::HistorySeries, WatchError>>,
-    ),
 }
 
+#[cfg(any(windows, test))]
 fn maintenance_due(previous: Option<(i64, Instant)>, day: i64, now: Instant) -> bool {
     previous.is_none_or(|(old, time)| {
         old != day || now.saturating_duration_since(time) >= Duration::from_secs(3600)
     })
 }
+#[cfg(any(windows, test))]
 enum MaintenanceJob {
     Run(PathBuf, history::HistoryOptions, i64, i64, u64),
     Barrier(Sender<()>),
 }
+#[cfg(any(windows, test))]
 struct Maintenance {
     tx: Sender<MaintenanceJob>,
     dir: Option<PathBuf>,
     last: Option<(i64, Instant)>,
     generation: Arc<std::sync::atomic::AtomicU64>,
 }
+#[cfg(any(windows, test))]
 impl Maintenance {
     fn start() -> Self {
-        use windows::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-        };
         let (tx, rx) = mpsc::channel();
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let current = generation.clone();
         if let Err(e) = std::thread::Builder::new()
             .name("argus-history-maintenance".into())
             .spawn(move || {
-                if let Err(e) =
-                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) }
+                #[cfg(windows)]
                 {
-                    argus_core::diagnostics::warn(
-                        "history worker priority",
-                        format!("HRESULT={:#x}", e.code().0),
-                    );
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    if let Err(e) = unsafe {
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)
+                    } {
+                        argus_core::diagnostics::warn(
+                            "history worker priority",
+                            format!("HRESULT={:#x}", e.code().0),
+                        );
+                    }
                 }
                 while let Ok(job) = rx.recv() {
                     match job {
@@ -207,6 +219,7 @@ pub struct Sampler {
 }
 
 /// When the sampling thread samples: the next timed tick, and the last sample.
+#[cfg(any(windows, test))]
 struct Schedule {
     next_tick: Instant,
     last_sample: Instant,
@@ -216,6 +229,7 @@ struct Schedule {
     first_sample: bool,
 }
 
+#[cfg(any(windows, test))]
 impl Schedule {
     fn new(now: Instant, period: Duration) -> Self {
         Self {
@@ -295,6 +309,7 @@ impl Schedule {
 
 /// How often to sample: the chosen interval while shown, the background ones
 /// while minimized or in the tray, and no faster than every 5 s while paused.
+#[cfg(any(windows, test))]
 fn cadence(
     state: WindowState,
     paused: bool,
@@ -322,6 +337,7 @@ impl Sampler {
     /// (PDH queries, adapter enumeration, a priming sample) overlaps the
     /// native window startup instead of delaying it.
     /// Every sample also queues process rules and goes into the history.
+    #[cfg(windows)]
     pub fn spawn(
         make_collector: impl FnOnce() -> Collector + Send + 'static,
         rules: Arc<RuleRunner>,
@@ -349,6 +365,7 @@ impl Sampler {
                 let mut tray = BACKGROUND_INTERVAL;
                 let mut paused = false;
                 let mut schedule = Schedule::new(Instant::now(), interval);
+                let mut last_cache_sweep = Instant::now();
                 // Both immediately sampled and deferred actions need an
                 // accepted post-action process query before their refresh ends.
                 let mut owed = None;
@@ -472,33 +489,6 @@ impl Sampler {
                             let _ = reply.send(result);
                             continue;
                         }
-                        Ok(Control::WatchSeries(dir, query, reply)) => {
-                            // A saved observation is read as `Watch` reads it,
-                            // unless it waits to resume after a folder move.
-                            if watch.is_none() && suspended_watch.is_none() {
-                                watch = WatchRecorder::open(dir).ok();
-                            }
-                            let result =
-                                watch.as_ref().map_or(Err(WatchError::Missing), |recorder| {
-                                    recorder.series(&query)
-                                });
-                            let _ = reply.send(result);
-                            continue;
-                        }
-                        Ok(Control::ClearHistory(dir, reply)) => {
-                            let observed = match &mut watch {
-                                Some(recorder) => recorder.action(WatchAction::Delete).map(|_| ()),
-                                None => WatchRecorder::delete_saved(&dir),
-                            };
-                            let result = observed
-                                .map_err(|_| io::Error::other("process observation cleanup failed"))
-                                .and_then(|()| match &mut history {
-                                    Some(recorder) => recorder.clear(),
-                                    None => history::clear(&dir),
-                                });
-                            let _ = reply.send(result);
-                            continue;
-                        }
                         Err(RecvTimeoutError::Timeout) => false,
                         Err(RecvTimeoutError::Disconnected) => return,
                     };
@@ -521,20 +511,28 @@ impl Sampler {
                     }
 
                     let stale_after = schedule.taken(now, forced, period);
-                    let mut snapshot = collector.sample();
-                    sensors.enrich(&mut snapshot, kernel_sensors, period, stale_after);
-                    network.enrich(&mut snapshot, stale_after);
-                    disk.enrich(&mut snapshot, stale_after);
+                    collector.set_background(state != WindowState::Shown);
+                    let mut builder = collector.sample_unsealed();
+                    let snapshot = builder.snapshot_mut();
+                    sensors.enrich(snapshot, kernel_sensors, period, stale_after);
+                    network.enrich(snapshot, stale_after);
+                    disk.enrich(snapshot, stale_after);
                     if let Some(failure) = disk.new_failure() {
                         log::warn!("per-process disk I/O unavailable: {failure}");
                     }
                     let logical_cpus = snapshot.system.logical_cpus;
                     power.apply(&mut snapshot.processes, logical_cpus, Instant::now());
+                    let snapshot = builder.seal();
                     rules.observe(&snapshot.processes);
                     if let Some(recorder) = &mut history {
                         recorder.record(&snapshot);
                     }
                     maintenance.tick(history_options, snapshot.timestamp, now, history.as_ref());
+                    if now.saturating_duration_since(last_cache_sweep) >= Duration::from_secs(15) {
+                        last_cache_sweep = now;
+                        history::sweep_index_cache();
+                        argus_core::services::sweep_caches();
+                    }
                     if let Some(recorder) = &mut watch
                         && recorder.record_at_interval(&snapshot, stale_after).is_err()
                     {
@@ -568,6 +566,68 @@ impl Sampler {
 
     pub fn send(&self, control: Control) {
         let _ = self.tx.send(control);
+    }
+}
+
+#[derive(Debug)]
+pub enum ClearHistoryError {
+    SamplerStalled,
+    Io(io::Error),
+}
+
+/// Coordinates history and observation storage pauses and cleanup against the sampler thread.
+pub struct StorageController;
+
+impl StorageController {
+    pub fn resume_history(
+        sampler: &Sampler,
+        dir: &std::path::Path,
+        history_enabled: bool,
+        options: history::HistoryOptions,
+        keep_observation: bool,
+    ) {
+        sampler.send(Control::SetHistoryOptions(dir.into(), options));
+        sampler.send(Control::SetHistoryDir(history_enabled.then(|| dir.into())));
+        sampler.send(Control::ResumeWatch {
+            dir: dir.into(),
+            keep_observation,
+        });
+    }
+
+    pub fn pause_history(
+        sampler: &Sampler,
+        dir: &std::path::Path,
+        history_enabled: bool,
+        options: history::HistoryOptions,
+    ) -> Result<(), ClearHistoryError> {
+        let (tx, rx) = mpsc::channel();
+        sampler.send(Control::PauseHistory(tx));
+        if rx.recv_timeout(Duration::from_secs(30)).is_err() {
+            // FIFO order restores recording even if the stalled sampler handles the pause later.
+            Self::resume_history(sampler, dir, history_enabled, options, true);
+            return Err(ClearHistoryError::SamplerStalled);
+        }
+        Ok(())
+    }
+
+    pub fn clear_history(
+        sampler: &Sampler,
+        dir: &std::path::Path,
+        recording_allowed: bool,
+        history_enabled: bool,
+        options: history::HistoryOptions,
+    ) -> Result<(), ClearHistoryError> {
+        if recording_allowed {
+            Self::pause_history(sampler, dir, history_enabled, options)?;
+        }
+        let result = history::clear(dir).and_then(|()| {
+            WatchRecorder::delete_saved(dir)
+                .map_err(|_| io::Error::other("observation cleanup failed"))
+        });
+        if recording_allowed {
+            Self::resume_history(sampler, dir, history_enabled, options, false);
+        }
+        result.map_err(ClearHistoryError::Io)
     }
 }
 
@@ -684,6 +744,7 @@ mod tests {
         assert_eq!(pick(WindowState::Minimized, true), s(10));
     }
 
+    #[cfg(windows)]
     #[test]
     fn every_cadence_keeps_the_sensor_service_lease() {
         // The service keeps counter baselines (CPU power, effective clocks)

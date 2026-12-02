@@ -441,8 +441,7 @@
     "open": "「パフォーマンス」で {device} を表示",
     "diskActive": "アクティブ {value}%",
     "netTitle": "R：受信、S：送信",
-    "netRates": "R:{received} S:{sent}",
-    "acpiTemperature": "ACPI サーマルゾーン温度"
+    "netRates": "R:{received} S:{sent}"
   },
   "memoryScope": {
     "vital": "システム全体の使用済み物理メモリは合計から利用可能なメモリを引いた値で、使用中と変更済みのメモリを含みます。",
@@ -531,5 +530,12 @@
     "count": "{count} 件を選択中",
     "items": "選択した項目（{count}）",
     "only": "この項目だけを選択"
+  },
+  "window": {
+    "label": "ウィンドウ",
+    "bringToFront": "前面に表示",
+    "restore": "元のサイズに戻す",
+    "minimize": "最小化",
+    "maximize": "最大化"
   }
 }

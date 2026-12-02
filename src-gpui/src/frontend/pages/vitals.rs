@@ -7,7 +7,7 @@
 //! the curve out under it (`charts::Overlay`); the page lays the same text out
 //! with transparent ink, for its tooltips and test anchors.
 use super::*;
-use crate::frontend::units::{ByteUnit, GIGA};
+use crate::frontend::units::{ByteUnit, ByteUnitExt, GIGA};
 use charts::{Line, Look, Overlay, Scale};
 use gpui_kit::gpui::transparent_black;
 
@@ -61,7 +61,7 @@ impl Desktop {
     /// and while the processes load: the process page's first render then
     /// already knows whether the band fits.
     pub(in crate::frontend) fn page_height_observer(&self, cx: &Context<Self>) -> AnyElement {
-        let height = self.process_page_height.clone();
+        let height = self.process.page_height.clone();
         let minimum = Self::vitals_page_minimum();
         let owner = cx.entity().downgrade();
         canvas(
@@ -74,7 +74,7 @@ impl Desktop {
                     // band. Only crossing the fixed budget needs a new page render.
                     window.defer(cx, move |_, cx| {
                         let _ = owner.update(cx, |this, cx| {
-                            if this.page == "processes" {
+                            if this.nav.page == "processes" {
                                 cx.notify();
                             }
                         });
@@ -90,7 +90,7 @@ impl Desktop {
 
     fn show_vitals_band(&self) -> bool {
         BandMode::parse(&self.prefs.get::<String>("vitalsMode", "auto".into()))
-            .visible(self.process_page_height.get(), Self::vitals_page_minimum())
+            .visible(self.process.page_height.get(), Self::vitals_page_minimum())
     }
 
     pub(in crate::frontend) fn vitals_band(
@@ -107,7 +107,7 @@ impl Desktop {
             px(0.)
         };
         let height = gpui_kit::base::motion::transition(
-            band_transition(self.process_page_height.get().is_some()),
+            band_transition(self.process.page_height.get().is_some()),
             target,
             theme::transition_slow(cx),
             window,
@@ -124,7 +124,7 @@ impl Desktop {
                 cx,
             )
         });
-        let anchors = self.ui.anchors.clone();
+        let anchors = self.nav.anchors.clone();
         div()
             .relative()
             .w_full()
@@ -150,9 +150,9 @@ impl Desktop {
     }
 
     pub(in crate::frontend) fn vitals_band_state(&self) -> Value {
-        let shown = self.page == "processes" && self.show_vitals_band();
-        let height = if self.page == "processes" {
-            self.ui
+        let shown = self.nav.page == "processes" && self.show_vitals_band();
+        let height = if self.nav.page == "processes" {
+            self.nav
                 .anchors
                 .borrow()
                 .get("vitals-band")
@@ -165,10 +165,10 @@ impl Desktop {
         } else {
             0.
         };
-        json!({"targetVisible":shown,"items":self.rows.iter().filter(|row|row.section.is_none()).count(),"height":height,
-            "pageHeight":self.process_page_height.get().map(f32::from),"requiredHeight":f32::from(Self::vitals_page_minimum()),
+        json!({"targetVisible":shown,"items":self.process.rows.iter().filter(|row|row.section.is_none()).count(),"height":height,
+            "pageHeight":self.process.page_height.get().map(f32::from),"requiredHeight":f32::from(Self::vitals_page_minimum()),
             "settled":(height-target).abs()<0.1,
-            "activeCharts":self.active_charts.borrow().iter().filter(|key|key.starts_with("vital-")).count()})
+            "activeCharts":self.charts.active.borrow().iter().filter(|key|key.starts_with("vital-")).count()})
     }
 }
 
@@ -432,15 +432,18 @@ impl Desktop {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = self.palette;
-        let sys = &self.snapshot["system"];
-        let hw = &self.snapshot["hardware"];
+        let Some(snapshot) = self.snapshot.as_ref() else {
+            return div().into_any_element();
+        };
+        let p = self.nav.palette;
+        let sys = &snapshot.system;
+        let hw = &snapshot.hardware;
         let cpu_metrics = [
             (
                 "vital-cpu-frequency",
-                hw["cpuMhz"].as_f64().map(|v| {
+                hw.cpu_mhz.map(|v| {
                     (
-                        crate::regional::number!("{:.2} GHz", v / 1000.),
+                        crate::regional::number!("{:.2} GHz", f64::from(v) / 1000.),
                         label("performance.cpu.speed"),
                     )
                 }),
@@ -450,49 +453,36 @@ impl Desktop {
                 performance::cpu_temperature(hw).map(|v| {
                     (
                         crate::regional::number!("{v:.0} °C"),
-                        label(if performance::has_die_temperature(hw) {
-                            "common.resource.temperature"
-                        } else {
-                            "processes.vitals.acpiTemperature"
-                        }),
+                        label("common.resource.temperature"),
                     )
                 }),
             ),
             (
                 "vital-cpu-power",
-                performance::cpu_power(&hw["power"])
+                performance::cpu_power(&hw.power)
                     .map(|(v, source)| (format!("{} W", charts::watts(v)), label(source))),
             ),
         ];
-        let disk = model::disk_rate(values(&hw["disks"]));
-        let busiest = values(&hw["disks"])
+        let disk = model::disk_rate(&hw.disks);
+        let busiest = hw
+            .disks
             .iter()
-            .filter(|disk| disk["active"].is_number())
-            .max_by(|a, b| number(a, "active").total_cmp(&number(b, "active")));
+            .filter(|disk| disk.active.is_some())
+            .max_by(|a, b| a.active.unwrap_or(0.).total_cmp(&b.active.unwrap_or(0.)));
         // The busiest GPU; the first one listed while they are equally busy.
-        let gpu = values(&hw["gpus"])
-            .iter()
-            .fold(None::<&Value>, |busiest, g| match busiest {
-                Some(b) if number(g, "util") <= number(b, "util") => Some(b),
-                _ => Some(g),
-            });
-        let rx = values(&hw["nics"])
-            .iter()
-            .map(|n| number(n, "rx"))
-            .sum::<f64>();
-        let tx = values(&hw["nics"])
-            .iter()
-            .map(|n| number(n, "tx"))
-            .sum::<f64>();
+        let gpu =
+            hw.gpus.iter().fold(
+                None::<&argus_core::hardware::GpuStats>,
+                |busiest, g| match busiest {
+                    Some(b) if g.util <= b.util => Some(b),
+                    _ => Some(g),
+                },
+            );
+        let rx = hw.nics.iter().map(|n| n.rx as f64).sum::<f64>();
+        let tx = hw.nics.iter().map(|n| n.tx as f64).sum::<f64>();
         let bits = self.prefs.get::<String>("netUnit", "bytes".into()) == "bits";
         // Overview charts share throughput steps with device and history charts.
-        let peak = |key: &str| {
-            self.timeline
-                .samples
-                .get(key)
-                .map(|s| s.iter().filter_map(|(_, v)| *v).fold(0., f64::max))
-                .unwrap_or(0.)
-        };
+        let peak = |key: &model::SeriesKey| self.charts.timeline.max_value(key);
         let units = ByteUnit::current();
         let gb = |bytes: f64| units.gigabytes(bytes);
         let gb_symbol = units.symbol(GIGA);
@@ -511,11 +501,15 @@ impl Desktop {
         } else {
             theme::network(rx + tx, bits)
         });
-        let mem_total = number(sys, "memTotal").max(1.);
-        let mem_percent = (number(sys, "memUsed") / mem_total * 100.).round();
-        let disk_top = charts::rate_ceiling(peak("totals.disk"), charts::RateScale::Disk);
-        let net_top =
-            charts::rate_ceiling(peak("totals.network"), charts::RateScale::Network(bits));
+        let mem_total = (sys.mem_total as f64).max(1.);
+        let mem_used = sys.mem_used as f64;
+        let mem_percent = (mem_used / mem_total * 100.).round();
+        let disk_top =
+            charts::rate_ceiling(peak(&model::SeriesKey::TotalsDisk), charts::RateScale::Disk);
+        let net_top = charts::rate_ceiling(
+            peak(&model::SeriesKey::TotalsNetwork),
+            charts::RateScale::Network(bits),
+        );
         let known = |metrics: Vec<(&'static str, Option<(String, String)>)>| {
             Readings::Metrics(
                 metrics
@@ -533,7 +527,7 @@ impl Desktop {
                 color: p.cpu,
                 top: 100.,
                 scale: "100%".into(),
-                figure: format!("{}", number(sys, "cpu").round()),
+                figure: format!("{}", f64::from(sys.cpu).round()),
                 unit: "%".into(),
                 readings: known(cpu_metrics.into()),
                 figure_tip: None,
@@ -545,7 +539,7 @@ impl Desktop {
                 color: p.memory,
                 top: mem_total,
                 scale: format!("{} {gb_symbol}", gb(mem_total)),
-                figure: gb(number(sys, "memUsed")),
+                figure: gb(mem_used),
                 unit: format!("/ {} {gb_symbol}", gb(mem_total)),
                 // Whole-system usage, unlike the process rows' private working sets.
                 readings: Readings::Detail(
@@ -559,9 +553,8 @@ impl Desktop {
                 device: format!(
                     "disk:{}",
                     busiest
-                        .or_else(|| values(&hw["disks"]).first())
-                        .map(|d| d["info"]["index"].clone())
-                        .unwrap_or(json!(0))
+                        .or_else(|| hw.disks.first())
+                        .map_or(0, |d| d.info.index)
                 ),
                 key: "totals.disk",
                 color: p.io,
@@ -571,10 +564,11 @@ impl Desktop {
                 unit: disk_value.1,
                 readings: Readings::Detail(
                     busiest
-                        .map(|d| {
+                        .and_then(|d| d.active)
+                        .map(|active| {
                             tr!(
                                 "processes.vitals.diskActive",
-                                value = number(d, "active").round() as u64
+                                value = f64::from(active).round() as u64
                             )
                         })
                         .unwrap_or_default(),
@@ -586,9 +580,9 @@ impl Desktop {
                 id: "network",
                 device: format!(
                     "nic:{}",
-                    values(&hw["nics"])
+                    hw.nics
                         .first()
-                        .map(|n| text(&n["info"], "id"))
+                        .map(|n| n.info.id.as_str())
                         .unwrap_or_default()
                 ),
                 key: "totals.network",
@@ -609,33 +603,32 @@ impl Desktop {
             },
         ];
         if let Some(gpu) = gpu {
-            let power = gpu["boardPower"]
-                .as_f64()
-                .map(|v| format!("{} W", charts::watts(v)))
+            let power = gpu
+                .board_power
+                .map(|v| format!("{} W", charts::watts(f64::from(v))))
                 .or_else(|| {
-                    gpu["power"]
-                        .as_f64()
+                    gpu.power
                         .filter(|v| *v > 0.)
-                        .map(|v| crate::regional::number!("{v:.0}% TDP"))
+                        .map(|v| crate::regional::number!("{:.0}% TDP", f64::from(v)))
                 })
                 .map(|v| (v, label("performance.gpu.power")));
             // Where the GPU figure comes from: Windows engines, process engines or NVML.
-            let source = gpu["utilSource"].as_str().unwrap_or("windows");
+            let source = gpu.util_source.as_str();
             cards.push(Card {
                 id: "gpu",
-                device: format!("gpu:{}", text(&gpu["info"], "id")),
+                device: format!("gpu:{}", gpu.info.id),
                 key: "totals.gpu",
                 color: p.gpu,
                 top: 100.,
                 scale: "100%".into(),
-                figure: format!("{}", number(gpu, "util").round()),
+                figure: format!("{}", f64::from(gpu.util).round()),
                 unit: "%".into(),
                 readings: known(vec![
                     (
                         "vital-gpu-temperature",
-                        gpu["temperature"].as_f64().map(|v| {
+                        gpu.temperature.map(|v| {
                             (
-                                crate::regional::number!("{v:.0} °C"),
+                                crate::regional::number!("{:.0} °C", f64::from(v)),
                                 label("performance.gpu.temperature"),
                             )
                         }),
@@ -650,7 +643,7 @@ impl Desktop {
         // narrow: `clamp(16px, 33cqw, 34rem / 13)` of the card's content width,
         // the unit `clamp(9px, 15cqw, 15rem / 13)`. The band spans the page
         // inside its margins and border; the CPU card is 1.3 parts.
-        let navigation = if self.nav_top {
+        let navigation = if self.nav.nav_top {
             px(0.)
         } else {
             px(self.side_nav_width())
@@ -789,7 +782,7 @@ impl Desktop {
                     .child(face.scale())
                     .child(face.body(Some(self)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.act(Action::Device(device.clone()), window, cx)
+                        this.act(FrontendAction::Device(device.clone()), window, cx)
                     })),
             );
         }
@@ -812,7 +805,7 @@ impl Desktop {
         (value, hint): (String, String),
         font: Pixels,
     ) -> Stateful<Div> {
-        let anchors = self.ui.anchors.clone();
+        let anchors = self.nav.anchors.clone();
         let key: SharedString = id.to_owned().into();
         let hint = format!("{hint}\n{value}");
         div()

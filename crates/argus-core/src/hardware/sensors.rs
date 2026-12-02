@@ -1,22 +1,26 @@
-//! Windows CPU clocks from PCW, plus PDH thermal, power and idle readings.
+//! Windows CPU clocks from PCW, plus PDH power and idle readings.
+//!
+//! PDH `\Thermal Zone Information(*)` is intentionally not queried: evaluating
+//! `_TMP` wakes Windows' passive thermal state machine on laptops whose
+//! firmware leaves low reference `_PSV` trip points in dormant event-driven
+//! ACPI thermal zones, latching CPU throttling until reboot.
 
-use serde::Serialize;
-use std::cell::OnceCell;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+#[cfg(windows)]
+use std::{cell::OnceCell, sync::Arc};
+#[cfg(windows)]
 use windows::Win32::System::Performance::PDH_HCOUNTER;
+#[cfg(windows)]
 use windows::core::w;
 
-use super::{CpuInfo, clock};
+#[cfg(any(windows, test))]
+use super::CpuInfo;
+#[cfg(windows)]
+use super::clock;
+#[cfg(windows)]
 use crate::pdh::{self, Query};
+#[cfg(windows)]
 use crate::util::AlignedBuf;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThermalZone {
-    /// ACPI name without the `\_TZ.` prefix, e.g. `TZ01`.
-    pub name: String,
-    pub celsius: f32,
-}
 
 /// CPU power domains, in watts; None when no valid reading is available.
 /// RAPL meters (`RAPL_Package0_PKG` and so on) give every domain. An ARM64 PC,
@@ -24,8 +28,8 @@ pub struct ThermalZone {
 /// after Microsoft's EMI rail taxonomy; its `CPU` rails then give the cores
 /// (see `CPU_RAILS`). Other rails (`GPU`, `NPU`, ...) are not attributed to a
 /// device.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CpuPower {
     /// The whole package (cores, graphics, uncore).
     pub package: Option<f32>,
@@ -37,6 +41,7 @@ pub struct CpuPower {
 }
 
 /// Where `CpuPower` came from, for the diagnostics log.
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PowerSource {
     Rapl,
@@ -47,17 +52,34 @@ enum PowerSource {
 /// Whether `CPU` energy meter rails may stand in for missing RAPL CPU meters.
 /// Not on x64: there the kernel sensors fill a missing Windows RAPL meter from
 /// the RAPL MSRs, and package and core power must come from one measurement.
+#[cfg(any(windows, test))]
 const CPU_RAILS: bool = cfg!(not(target_arch = "x86_64"));
 
+#[cfg(any(windows, test))]
 impl CpuPower {
     /// One sample of `\Energy Meter(*)\Power`, in milliwatts per instance.
     fn from_meters(meters: &[(String, f64)], cpu_rails: bool) -> (Self, PowerSource) {
+        let mut iter = meters.iter().map(|(name, mw)| (name.as_str(), *mw));
+        Self::from_each(
+            |f| {
+                for (name, mw) in &mut iter {
+                    f(name, mw);
+                }
+            },
+            cpu_rails,
+        )
+    }
+
+    fn from_each(
+        visit: impl FnOnce(&mut dyn FnMut(&str, f64)),
+        cpu_rails: bool,
+    ) -> (Self, PowerSource) {
         let mut power = Self::default();
         // Microsoft's taxonomy: a rail named exactly `CPU` is the whole
         // component; without one, the `CPU_*` rails add up.
         let (mut whole, mut parts) = (None, None);
         let mut rapl_cpu = false;
-        for (name, milliwatts) in meters {
+        let mut fold = |name: &str, milliwatts: f64| {
             let rail = cpu_rail(name).filter(|_| cpu_rails);
             let slot = match (rail, name.rsplit('_').next()) {
                 (Some(true), _) => &mut whole,
@@ -72,10 +94,11 @@ impl CpuPower {
                 }
                 (None, Some("PP1")) => &mut power.graphics,
                 (None, Some("DRAM")) => &mut power.memory,
-                _ => continue,
+                _ => return,
             };
-            add_watts(slot, name, *milliwatts);
-        }
+            add_watts(slot, name, milliwatts);
+        };
+        visit(&mut fold);
         // A RAPL package or core meter decides, even while its reading is
         // invalid: CPU power never mixes RAPL with another meter.
         if rapl_cpu {
@@ -92,6 +115,7 @@ impl CpuPower {
 }
 
 /// `Some(true)` for a rail named `CPU`, `Some(false)` for `CPU_*`, ignoring case.
+#[cfg(any(windows, test))]
 fn cpu_rail(name: &str) -> Option<bool> {
     if name.eq_ignore_ascii_case("CPU") {
         return Some(true);
@@ -100,6 +124,7 @@ fn cpu_rail(name: &str) -> Option<bool> {
     (prefix.eq_ignore_ascii_case("CPU_") && name.len() > 4).then_some(false)
 }
 
+#[cfg(any(windows, test))]
 fn add_watts(slot: &mut Option<f32>, name: &str, milliwatts: f64) {
     // PDH already checked counter status. Zero is a valid idle reading,
     // not an absent domain; invalid readings must not turn into zero.
@@ -113,10 +138,11 @@ fn add_watts(slot: &mut Option<f32>, name: &str, milliwatts: f64) {
     }
 }
 
-/// One line per process with every energy meter and thermal zone Windows
-/// reports, the raw readings included, so a report from an unfamiliar PC
-/// shows which rails and zones there are and which ones were skipped.
-fn log_sources(meters: &[(String, f64)], zones: &[(String, f32)], source: PowerSource) {
+/// One line per process with every energy meter Windows reports, the raw
+/// readings included, so a report from an unfamiliar PC shows which rails
+/// there are and which ones were skipped.
+#[cfg(windows)]
+fn log_sources(meters: &[(String, f64)], source: PowerSource) {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -128,13 +154,13 @@ fn log_sources(meters: &[(String, f64)], zones: &[(String, f32)], source: PowerS
     };
     log::info!(
         target: "argus_diagnostics",
-        "sensor sources: cpu power={source}; energy meters: {}; thermal zones: {}",
+        "sensor sources: cpu power={source}; energy meters: {}",
         source_list(meters, |mw| format!("{mw:.0} mW")),
-        source_list(zones, |c| format!("{c:.1} C")),
     );
 }
 
 /// `name=value, ...` without `_Total`, at most 64 entries of bounded names.
+#[cfg(any(windows, test))]
 fn source_list<T>(items: &[(String, T)], value: impl Fn(&T) -> String) -> String {
     const MAX: usize = 64;
     let items: Vec<_> = items.iter().filter(|(name, _)| name != "_Total").collect();
@@ -160,25 +186,26 @@ fn source_list<T>(items: &[(String, T)], value: impl Fn(&T) -> String) -> String
     out.join(", ")
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct CpuIdle {
     pub c1: Option<f32>,
     pub c2: Option<f32>,
     pub c3: Option<f32>,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Default)]
 pub struct SensorSample {
     /// Overall clock in MHz; direct Windows readings take priority.
     pub cpu_mhz: Option<u32>,
     /// Dense logical-processor order, matching CpuInfo::threads; 0 if unknown.
     pub core_mhz: Vec<u32>,
-    pub thermal: Vec<ThermalZone>,
     pub power: CpuPower,
     pub idle: Vec<CpuIdle>,
 }
 
+#[cfg(windows)]
 pub(crate) struct Sensors {
     raw_clocks: Option<clock::Query>,
     query: Option<Query>,
@@ -189,9 +216,6 @@ pub(crate) struct Sensors {
     core_freq: Option<PDH_HCOUNTER>,
     /// Performance relative to each processor's nominal frequency.
     core_perf: Option<PDH_HCOUNTER>,
-    zones: Option<PDH_HCOUNTER>,
-    /// Zones in tenths of a kelvin (`High Precision Temperature`) rather than kelvin.
-    zones_precise: bool,
     energy: Option<PDH_HCOUNTER>,
     idle: [Option<PDH_HCOUNTER>; 3],
     /// Samples with PDH data so far, saturating; picks when to log sources.
@@ -199,8 +223,10 @@ pub(crate) struct Sensors {
 }
 
 // PDH handles are process-wide; the sampler uses them from one thread at a time.
+#[cfg(windows)]
 unsafe impl Send for Sensors {}
 
+#[cfg(windows)]
 impl Sensors {
     pub fn new(cpu: Arc<CpuInfo>) -> Self {
         let raw_clocks = clock::Query::open(&cpu);
@@ -212,14 +238,6 @@ impl Sensors {
             None
         };
         let core_perf = add(w!(r"\Processor Information(*)\% Processor Performance"));
-        let mut zones_precise = true;
-        let mut zones = add(w!(
-            r"\Thermal Zone Information(*)\High Precision Temperature"
-        ));
-        if zones.is_none() {
-            zones_precise = false;
-            zones = add(w!(r"\Thermal Zone Information(*)\Temperature"));
-        }
         let energy = add(w!(r"\Energy Meter(*)\Power"));
         let idle = [
             add(w!(r"\Processor Information(*)\% C1 Time")),
@@ -238,8 +256,6 @@ impl Sensors {
             cpu,
             core_freq,
             core_perf,
-            zones,
-            zones_precise,
             energy,
             idle,
             ready_samples: 0,
@@ -252,14 +268,20 @@ impl Sensors {
         let measured = if let Some(raw) = &mut self.raw_clocks {
             raw.sample(&self.cpu)
         } else {
-            let actual = self
-                .core_freq
-                .filter(|_| pdh_ready)
-                .map(|c| pdh::array_uncapped(c, &mut self.buf))
-                .unwrap_or_default();
-            pdh_clocks(&self.cpu, &actual)
+            let mut cores = vec![0; self.cpu.threads.len()];
+            let mut total = None;
+            if let Some(c) = self.core_freq.filter(|_| pdh_ready) {
+                pdh::each_uncapped(c, &mut self.buf, |name, value| {
+                    if name == "_Total" {
+                        total = valid_mhz(value);
+                    } else if let Some(index) = self.cpu.counter_index(name) {
+                        cores[index] = valid_mhz(value).unwrap_or(0);
+                    }
+                });
+            }
+            (clock_total(total, &cores, self.cpu.logical), cores)
         };
-        (out.cpu_mhz, out.core_mhz) = finish_clocks(
+        (out.cpu_mhz, out.core_mhz) = finish_clocks_each(
             &self.cpu,
             measured,
             || {
@@ -272,11 +294,10 @@ impl Sensors {
                     })
                     .as_slice()
             },
-            || {
-                self.core_perf
-                    .filter(|_| pdh_ready)
-                    .map(|c| pdh::array_uncapped(c, &mut self.buf))
-                    .unwrap_or_default()
+            |visit| {
+                if let Some(c) = self.core_perf.filter(|_| pdh_ready) {
+                    pdh::each_uncapped(c, &mut self.buf, |name, value| visit(name, value));
+                }
             },
         );
         if !pdh_ready {
@@ -286,12 +307,12 @@ impl Sensors {
             .resize_with(self.cpu.threads.len(), CpuIdle::default);
         for (state, counter) in self.idle.iter().enumerate() {
             let Some(counter) = counter else { continue };
-            for (name, value) in pdh::array(*counter, &mut self.buf) {
-                let Some(index) = self.cpu.counter_index(&name) else {
-                    continue;
+            pdh::each(*counter, &mut self.buf, |name, value| {
+                let Some(index) = self.cpu.counter_index(name) else {
+                    return;
                 };
                 if !value.is_finite() || !(0.0..=100.01).contains(&value) {
-                    continue;
+                    return;
                 }
                 out.idle
                     .resize_with(out.idle.len().max(index + 1), CpuIdle::default);
@@ -301,46 +322,37 @@ impl Sensors {
                     1 => out.idle[index].c2 = reading,
                     _ => out.idle[index].c3 = reading,
                 }
-            }
+            });
         }
 
-        let zones: Vec<(String, f32)> = self
-            .zones
-            .map(|c| pdh::array(c, &mut self.buf))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, raw)| {
-                let kelvin = if self.zones_precise { raw / 10.0 } else { raw };
-                (name, (kelvin - 273.15) as f32)
-            })
-            .collect();
-        for (name, celsius) in &zones {
-            // Zero kelvin or 0 °C means "not reported"; unused zones on some
-            // firmware read a constant -40 °C.
-            if *celsius > 1.0 && *celsius < 150.0 {
-                let name = name.trim_start_matches(r"\_TZ.").to_string();
-                out.thermal.push(ThermalZone {
-                    name,
-                    celsius: *celsius,
-                });
-            }
-        }
-
-        let meters = self
-            .energy
-            .map(|c| pdh::array(c, &mut self.buf))
-            .unwrap_or_default();
-        let (power, source) = CpuPower::from_meters(&meters, CPU_RAILS);
-        out.power = power;
         // The second collection: rate counters have had a baseline by then.
         self.ready_samples = self.ready_samples.saturating_add(1);
         if self.ready_samples == 2 {
-            log_sources(&meters, &zones, source);
+            let meters = self
+                .energy
+                .map(|c| pdh::array(c, &mut self.buf))
+                .unwrap_or_default();
+            let (power, source) = CpuPower::from_meters(&meters, CPU_RAILS);
+            out.power = power;
+            log_sources(&meters, source);
+        } else {
+            let energy = self.energy;
+            let buf = &mut self.buf;
+            let (power, _) = CpuPower::from_each(
+                |visit| {
+                    if let Some(c) = energy {
+                        pdh::each(c, buf, |name, mw| visit(name, mw));
+                    }
+                },
+                CPU_RAILS,
+            );
+            out.power = power;
         }
         out
     }
 }
 
+#[cfg(any(windows, test))]
 fn performance_reference(cpu: &CpuInfo) -> Option<u32> {
     // A performance percentage has a nominal-performance denominator, not
     // the registry's TSC/reference MHz. Hybrid classes and multiple packages
@@ -376,6 +388,7 @@ fn clock_total(total: Option<u32>, cores: &[u32], logical: u32) -> Option<u32> {
     Some(((sum + cores.len() as u64 / 2) / cores.len() as u64) as u32)
 }
 
+#[cfg(test)]
 fn pdh_clocks(cpu: &CpuInfo, actual: &[(String, f64)]) -> (Option<u32>, Vec<u32>) {
     let mut cores = vec![0; cpu.threads.len()];
     let mut total = None;
@@ -389,11 +402,26 @@ fn pdh_clocks(cpu: &CpuInfo, actual: &[(String, f64)]) -> (Option<u32>, Vec<u32>
     (clock_total(total, &cores, cpu.logical), cores)
 }
 
+#[cfg(test)]
 fn finish_clocks<'a>(
+    cpu: &CpuInfo,
+    measured: (Option<u32>, Vec<u32>),
+    references: impl FnOnce() -> &'a [Option<u32>],
+    performance: impl FnOnce() -> Vec<(String, f64)>,
+) -> (Option<u32>, Vec<u32>) {
+    finish_clocks_each(cpu, measured, references, |visit| {
+        for (name, value) in performance() {
+            visit(&name, value);
+        }
+    })
+}
+
+#[cfg(any(windows, test))]
+fn finish_clocks_each<'a>(
     cpu: &CpuInfo,
     (total, mut cores): (Option<u32>, Vec<u32>),
     references: impl FnOnce() -> &'a [Option<u32>],
-    performance: impl FnOnce() -> Vec<(String, f64)>,
+    performance: impl FnOnce(&mut dyn FnMut(&str, f64)),
 ) -> (Option<u32>, Vec<u32>) {
     let full_topology = !cores.is_empty() && cores.len() == cpu.logical as usize;
     if full_topology && !cores.contains(&0) {
@@ -403,29 +431,35 @@ fn finish_clocks<'a>(
         );
     }
 
-    let percentages = performance();
-    if percentages.is_empty() {
-        return (total, cores);
-    }
-    let nominal_mhz = references();
-    // A system-wide percentage has a MHz denominator only when every
-    // processor reports the same nominal frequency.
-    let common = nominal_mhz.first().copied().flatten().filter(|base| {
-        full_topology
-            && nominal_mhz.len() == cores.len()
-            && nominal_mhz.iter().all(|v| *v == Some(*base))
-    });
+    let mut any = false;
+    let mut references = Some(references);
+    let mut nominal_mhz: Option<&[Option<u32>]> = None;
+    let mut common: Option<u32> = None;
     let mut fallback_total = None;
-    for (name, value) in percentages {
+    let mut apply = |name: &str, value: f64| {
+        let refs = *nominal_mhz.get_or_insert_with(|| {
+            let r = (references.take().unwrap())();
+            // A system-wide percentage has a MHz denominator only when every
+            // processor reports the same nominal frequency.
+            common = r.first().copied().flatten().filter(|base| {
+                full_topology && r.len() == cores.len() && r.iter().all(|v| *v == Some(*base))
+            });
+            r
+        });
+        any = true;
         let scaled = |base: u32| valid_mhz(f64::from(base) * value / 100.0);
         if name == "_Total" {
             fallback_total = common.and_then(scaled);
-        } else if let Some(index) = cpu.counter_index(&name)
+        } else if let Some(index) = cpu.counter_index(name)
             && cores[index] == 0
-            && let Some(base) = nominal_mhz.get(index).copied().flatten()
+            && let Some(base) = refs.get(index).copied().flatten()
         {
             cores[index] = scaled(base).unwrap_or(0);
         }
+    };
+    performance(&mut apply);
+    if !any {
+        return (total, cores);
     }
     (
         total.or_else(|| clock_total(fallback_total, &cores, cpu.logical)),

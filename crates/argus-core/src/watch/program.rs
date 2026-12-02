@@ -5,15 +5,13 @@ use super::{
     series::RecentRun,
     store::{self, Metadata, Store},
 };
-use crate::{Snapshot, util::OwnedHandle};
+use crate::Snapshot;
+use crate::identity::{BirthTime, ProcessBirthMs, UnixBirthMs};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
-};
-use windows::Win32::{
-    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::WaitForSingleObject,
 };
 
 type Key = (u32, i64);
@@ -21,9 +19,16 @@ const MAX_ACTIVE: usize = 512;
 const PREVIEW_POINTS: usize = 1000;
 const PREVIEW_RUNS: usize = 256;
 
+pub(super) struct WatchSnapshot {
+    pub entries: Arc<VecDeque<store::Entry>>,
+    pub recent: HashMap<Key, RecentRun>,
+}
+
 pub(super) struct ProgramWatch {
     store: Store,
-    handles: HashMap<Key, OwnedHandle>,
+    cached_entries: Arc<VecDeque<store::Entry>>,
+    cached_generation: u64,
+    handles: HashMap<Key, Instance>,
     recent: HashMap<Key, RecentRun>,
     seen: HashSet<Key>,
     unconfirmed: HashMap<Key, Instant>,
@@ -37,15 +42,25 @@ pub(super) struct ProgramWatch {
 }
 
 impl ProgramWatch {
-    pub fn start(dir: &Path, pid: u32, created: i64, name: String) -> Result<Self, WatchError> {
+    pub fn start(
+        dir: &Path,
+        pid: u32,
+        created: UnixBirthMs,
+        name: String,
+    ) -> Result<Self, WatchError> {
         let instance = Instance::open(pid, created)?;
+        let created = created.get();
         // Image identity is optional: without it, only this live instance is observed.
         let program = instance.program().ok();
         std::fs::create_dir_all(dir).map_err(|_| WatchError::Storage)?;
         let store = Store::create(&dir.join(store::FILE_NAME), Metadata { program, name })?;
+        let cached_entries = Arc::new(store.entries.clone());
+        let cached_generation = store.generation;
         Ok(Self {
             store,
-            handles: HashMap::from([((pid, created), instance.into_handle())]),
+            cached_entries,
+            cached_generation,
+            handles: HashMap::from([((pid, created), instance)]),
             recent: HashMap::new(),
             seen: HashSet::from([(pid, created)]),
             unconfirmed: HashMap::new(),
@@ -64,6 +79,8 @@ impl ProgramWatch {
     pub(super) fn suspend(self) -> impl FnOnce(&Path) -> Result<Self, WatchError> {
         let Self {
             store,
+            cached_entries: _,
+            cached_generation: _,
             handles,
             recent,
             seen,
@@ -78,8 +95,13 @@ impl ProgramWatch {
         } = self;
         drop(store);
         move |dir| {
+            let store = Store::open(&dir.join(store::FILE_NAME), super::now_ms())?;
+            let cached_entries = Arc::new(store.entries.clone());
+            let cached_generation = store.generation;
             Ok(Self {
-                store: Store::open(&dir.join(store::FILE_NAME), super::now_ms())?,
+                store,
+                cached_entries,
+                cached_generation,
                 handles,
                 recent,
                 seen,
@@ -103,8 +125,12 @@ impl ProgramWatch {
             Some(WatchState::Exited) if store.meta.program.is_none() => WatchState::Exited,
             _ => WatchState::Interrupted,
         };
+        let cached_entries = Arc::new(store.entries.clone());
+        let cached_generation = store.generation;
         Ok(Self {
             store,
+            cached_entries,
+            cached_generation,
             handles: HashMap::new(),
             recent: HashMap::new(),
             seen: HashSet::new(),
@@ -119,7 +145,8 @@ impl ProgramWatch {
         })
     }
 
-    pub fn select(&mut self, pid: u32, created: i64) -> Result<(), WatchError> {
+    pub fn select(&mut self, pid: u32, created: ProcessBirthMs) -> Result<(), WatchError> {
+        let created = created.raw();
         if !self.handles.contains_key(&(pid, created))
             && !self
                 .store
@@ -141,7 +168,7 @@ impl ProgramWatch {
                 .store
                 .entries
                 .iter()
-                .any(|e| e.seq < before && (e.pid, e.created) == (view.pid, view.create_time))
+                .any(|e| e.seq < before && (e.pid, e.created) == (view.pid, view.create_time.raw()))
             {
                 return Err(WatchError::Missing);
             }
@@ -218,13 +245,11 @@ impl ProgramWatch {
         let terminal: Vec<_> = self
             .handles
             .iter()
-            .filter_map(
-                |(key, handle)| match unsafe { WaitForSingleObject(handle.0, 0) } {
-                    WAIT_TIMEOUT => None,
-                    WAIT_OBJECT_0 => Some((*key, WatchState::Exited)),
-                    _ => Some((*key, WatchState::Interrupted)),
-                },
-            )
+            .filter_map(|(key, instance)| match instance.has_exited() {
+                Some(false) => None,
+                Some(true) => Some((*key, WatchState::Exited)),
+                None => Some((*key, WatchState::Interrupted)),
+            })
             .collect();
         let mut ended_state = None;
         for (key, state) in terminal {
@@ -236,7 +261,7 @@ impl ProgramWatch {
             let present: HashSet<_> = snapshot
                 .processes
                 .iter()
-                .map(|row| (row.pid, row.create_time))
+                .map(|row| (row.pid, row.create_time.raw()))
                 .collect();
             self.seen
                 .retain(|key| present.contains(key) || self.handles.contains_key(key));
@@ -256,15 +281,15 @@ impl ProgramWatch {
                 .next()
                 .unwrap_or("");
             for row in &snapshot.processes {
-                let key = (row.pid, row.create_time);
+                let key = (row.pid, row.create_time.raw());
                 // The basename only reduces queries. Final identity always comes from the validated handle.
-                if row.create_time <= 0
-                    || !row.name.eq_ignore_ascii_case(basename)
-                    || !self.seen.insert(key)
-                {
+                let BirthTime::Verified(birth) = row.create_time.birth() else {
+                    continue;
+                };
+                if !row.name.eq_ignore_ascii_case(basename) || !self.seen.insert(key) {
                     continue;
                 }
-                let Ok(instance) = Instance::open(row.pid, row.create_time) else {
+                let Ok(instance) = Instance::open(row.pid, birth) else {
                     self.unconfirmed.insert(key, Instant::now());
                     continue;
                 };
@@ -278,7 +303,7 @@ impl ProgramWatch {
                 if self.handles.len() == MAX_ACTIVE {
                     return self.stop(WatchState::Limit, snapshot.timestamp);
                 }
-                self.handles.insert(key, instance.into_handle());
+                self.handles.insert(key, instance);
             }
         }
         if self.store.meta.program.is_none() && self.handles.is_empty() {
@@ -319,8 +344,8 @@ impl ProgramWatch {
         let rows: HashMap<_, _> = snapshot
             .processes
             .iter()
-            .filter(|p| self.handles.contains_key(&(p.pid, p.create_time)))
-            .map(|p| ((p.pid, p.create_time), p))
+            .filter(|p| self.handles.contains_key(&(p.pid, p.create_time.raw())))
+            .map(|p| ((p.pid, p.create_time.raw()), p))
             .collect();
         let net_enabled = snapshot.process_network;
         for key in self.handles.keys() {
@@ -363,30 +388,21 @@ impl ProgramWatch {
         Ok(())
     }
 
+    pub(super) fn snapshot(&mut self) -> WatchSnapshot {
+        if self.cached_generation != self.store.generation {
+            self.cached_entries = Arc::new(self.store.entries.clone());
+            self.cached_generation = self.store.generation;
+        }
+        WatchSnapshot {
+            entries: self.cached_entries.clone(),
+            recent: self.recent.clone(),
+        }
+    }
+
     /// One run's readings over a window (`SeriesQuery`), from its records.
     pub fn series(&self, query: &super::SeriesQuery) -> crate::history::HistorySeries {
-        let key = (query.pid, query.create_time);
-        super::series::series(
-            |from| {
-                let entries = &self.store.entries;
-                let at = entries.partition_point(|e| e.point.ts < from);
-                // Two earlier readings give both the cadence at the left edge
-                // and the start of a gap crossing it. Markers between them stay.
-                let start = entries
-                    .range(..at)
-                    .enumerate()
-                    .rev()
-                    .filter(|(_, e)| (e.pid, e.created) == key && e.point.has_any_metric())
-                    .nth(1)
-                    .map_or(0, |(i, _)| i);
-                entries
-                    .range(start..)
-                    .filter(move |e| (e.pid, e.created) == key)
-                    .map(|e| &e.point)
-            },
-            self.recent.get(&key),
-            query,
-        )
+        let key = (query.pid, query.create_time.raw());
+        super::series::series_from_entries(&self.store.entries, self.recent.get(&key), query)
     }
 
     pub fn view(&self) -> WatchView {
@@ -394,7 +410,7 @@ impl ProgramWatch {
         for entry in &self.store.entries {
             let run = runs.entry((entry.pid, entry.created)).or_insert(WatchRun {
                 pid: entry.pid,
-                create_time: entry.created,
+                create_time: ProcessBirthMs::from_raw(entry.created),
                 first_ts: entry.point.ts,
                 last_ts: entry.point.ts,
                 points: 0,
@@ -413,7 +429,7 @@ impl ProgramWatch {
         for key in self.handles.keys() {
             let run = runs.entry(*key).or_insert(WatchRun {
                 pid: key.0,
-                create_time: key.1,
+                create_time: ProcessBirthMs::from_raw(key.1),
                 first_ts: 0,
                 last_ts: 0,
                 points: 0,
@@ -469,7 +485,7 @@ impl ProgramWatch {
         let total_runs = runs.len();
         let selected_run = runs
             .iter()
-            .find(|run| (run.pid, run.create_time) == key)
+            .find(|run| (run.pid, run.create_time.raw()) == key)
             .cloned();
         let run_offset = self.run_offset.min(total_runs.saturating_sub(1));
         let end = total_runs - run_offset;
@@ -478,7 +494,7 @@ impl ProgramWatch {
         WatchView {
             version: super::VERSION,
             pid: key.0,
-            create_time: key.1,
+            create_time: ProcessBirthMs::from_raw(key.1),
             name: self.store.meta.name.clone(),
             program: self.store.meta.program.clone(),
             state: self.state,
@@ -497,13 +513,14 @@ impl ProgramWatch {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::{
         Collector,
+        identity::ticks_to_unix_ms,
         meta::MetaStore,
-        util::{filetime_ticks, ticks_to_unix_ms},
+        util::{OwnedHandle, filetime_ticks},
     };
     use std::{
         os::windows::{io::AsRawHandle, process::CommandExt},
@@ -556,7 +573,7 @@ mod tests {
         store.flush().unwrap();
         drop(store);
         let mut watch = ProgramWatch::open(&dir).unwrap();
-        watch.select(17, 100).unwrap();
+        watch.select(17, ProcessBirthMs::from_raw(100)).unwrap();
         let view = watch.view();
         assert_eq!(view.total_runs, 301);
         assert_eq!(view.runs.len(), 256);
@@ -589,7 +606,7 @@ mod tests {
             process_network: false,
             processes: vec![crate::ProcessRow {
                 pid: std::process::id(),
-                create_time: 1,
+                create_time: ProcessBirthMs::from_raw(1),
                 name: "same.exe".into(),
                 ..Default::default()
             }],
@@ -632,7 +649,7 @@ mod tests {
             )
         }
         .unwrap();
-        let birth = ticks_to_unix_ms(filetime_ticks(created));
+        let birth = UnixBirthMs::new(ticks_to_unix_ms(filetime_ticks(created))).unwrap();
         let name = std::env::current_exe()
             .unwrap()
             .file_name()
@@ -648,7 +665,8 @@ mod tests {
             // instance still takes the production PID, birth and image checks.
             for i in 1..=MAX_ACTIVE as u32 {
                 let h = unsafe { CreateEventW(None, true, exited && i == 1, None) }.unwrap();
-                w.handles.insert((i, 1), OwnedHandle(h));
+                w.handles
+                    .insert((i, 1), Instance::from_handle(OwnedHandle(h)));
             }
             let ts = super::super::now_ms();
             w.record(&Snapshot {
@@ -661,14 +679,14 @@ mod tests {
                 process_network: false,
                 processes: vec![crate::ProcessRow {
                     pid,
-                    create_time: birth,
+                    create_time: birth.into(),
                     name: name.clone().into(),
                     ..Default::default()
                 }],
             })
             .unwrap();
             if exited {
-                assert!(w.active && w.handles.contains_key(&(pid, birth)));
+                assert!(w.active && w.handles.contains_key(&(pid, birth.get())));
                 assert_eq!(w.handles.len(), MAX_ACTIVE);
                 let first = w.store.entries.front().unwrap();
                 assert_eq!(
@@ -701,7 +719,13 @@ mod tests {
         let name = exe.file_name().unwrap().to_str().unwrap().to_owned();
         let first = Helper::spawn(&exe);
         let first_key = first.key();
-        let mut watch = ProgramWatch::start(&dir, first_key.0, first_key.1, name.clone()).unwrap();
+        let mut watch = ProgramWatch::start(
+            &dir,
+            first_key.0,
+            UnixBirthMs::new(first_key.1).unwrap(),
+            name.clone(),
+        )
+        .unwrap();
         let snapshot = |keys: &[Key]| Snapshot {
             seq: 1,
             timestamp: super::super::now_ms(),
@@ -714,7 +738,7 @@ mod tests {
                 .iter()
                 .map(|&(pid, created)| crate::ProcessRow {
                     pid,
-                    create_time: created,
+                    create_time: ProcessBirthMs::from_raw(created),
                     name: name.clone().into(),
                     ..Default::default()
                 })
@@ -812,9 +836,13 @@ mod tests {
         let mut helpers: Vec<_> = (0..100).map(|_| Helper::spawn(&one)).collect();
         let other = Helper::spawn(&two);
         let seed = helpers[0].key();
-        let mut watch =
-            ProgramWatch::start(&dir, seed.0, seed.1, "UI label is not an identity".into())
-                .unwrap();
+        let mut watch = ProgramWatch::start(
+            &dir,
+            seed.0,
+            UnixBirthMs::new(seed.1).unwrap(),
+            "UI label is not an identity".into(),
+        )
+        .unwrap();
         let mut collector = Collector::new(MetaStore::new());
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut max_record_us = 0;
@@ -833,7 +861,8 @@ mod tests {
                 .iter()
                 .filter(|run| {
                     watch.store.entries.iter().any(|e| {
-                        (e.pid, e.created) == (run.pid, run.create_time) && e.point.memory.is_some()
+                        (e.pid, e.created) == (run.pid, run.create_time.raw())
+                            && e.point.memory.is_some()
                     })
                 })
                 .count();
@@ -878,12 +907,16 @@ mod tests {
         if let Some(path) = std::env::var_os("ARGUS_TEST_PROGRAM_WATCH_OUTPUT") {
             std::fs::write(path, serde_json::to_vec_pretty(&watch.view()).unwrap()).unwrap();
         }
-        watch.select(seed.0, seed.1).unwrap();
+        watch
+            .select(seed.0, ProcessBirthMs::from_raw(seed.1))
+            .unwrap();
         assert_eq!(
             watch.view().points.last().unwrap().state,
             WatchState::Exited
         );
-        watch.select(restarted.0, restarted.1).unwrap();
+        watch
+            .select(restarted.0, ProcessBirthMs::from_raw(restarted.1))
+            .unwrap();
         assert!(
             watch
                 .view()
@@ -892,7 +925,7 @@ mod tests {
                 .all(|p| p.state != WatchState::Exited)
         );
         assert!(matches!(
-            watch.select(seed.0, seed.1 + 1),
+            watch.select(seed.0, ProcessBirthMs::from_raw(seed.1 + 1)),
             Err(WatchError::Missing)
         ));
         // A delayed observation is explicitly broken; old readings are never filled forward.
@@ -920,7 +953,9 @@ mod tests {
         let mut reopened = ProgramWatch::open(&dir).unwrap();
         assert!(!reopened.active);
         assert_eq!(reopened.state, WatchState::Stopped);
-        reopened.select(seed.0, seed.1).unwrap();
+        reopened
+            .select(seed.0, ProcessBirthMs::from_raw(seed.1))
+            .unwrap();
         assert_eq!(
             reopened.view().points.last().unwrap().state,
             WatchState::Exited

@@ -117,8 +117,10 @@ pub(crate) struct DirectXRenderer {
     /// screen until the new device has presented a frame
     /// (`finish_device_change`).
     retired: Option<Retired>,
-    /// The scroll containers of earlier scenes, by id, as last prepainted.
-    scroll_seen: std::collections::HashMap<usize, ScrollRegion>,
+    /// The scroll containers of earlier scenes, by id, with the frame sequence last prepainted.
+    scroll_seen: std::collections::HashMap<usize, (ScrollRegion, u64)>,
+    scroll_seq: u64,
+    scroll_moved: bool,
 }
 
 /// The objects of a replaced device that still works, released in this
@@ -172,6 +174,7 @@ struct DirectXResources {
     paths: Option<PathTargets>,
     /// The last frame, kept while a list scrolls (`scroll_copy`).
     scroll_copy: Option<scroll_copy::ScrollCopy>,
+    scroll_scratch: scene_cache::ScrollScratch,
 
     // Cached viewport
     viewport: D3D11_VIEWPORT,
@@ -325,11 +328,17 @@ impl DirectXRenderer {
             request: directx_devices.request,
             retired: None,
             scroll_seen: Default::default(),
+            scroll_seq: 0,
+            scroll_moved: false,
         })
     }
 
     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.atlas.clone()
+    }
+
+    pub(crate) fn flush_spare_atlas_pages(&self) {
+        self.atlas.finish_page_updates(false);
     }
 
     fn pre_draw(&mut self, clear_color: &[f32; 4], base: Base<'_>) -> Result<()> {
@@ -514,6 +523,18 @@ impl DirectXRenderer {
             let mut old = Retired(None, self.resources.take(), None);
             if !keep_showing {
                 old.1 = None;
+            } else if let Some(r) = &mut old.1 {
+                // Only `swap_chain` needs to survive until the new device presents;
+                // drop cached full-window textures and snapshots immediately to cut
+                // peak memory during hardware <-> WARP switches.
+                r.render_target = None;
+                r.render_target_view = None;
+                r.prefix_view = None;
+                r.prefix = None;
+                r.paths = None;
+                r.spare = Vec::new();
+                r.scroll_scratch = Default::default();
+                r.forget();
             }
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
@@ -528,6 +549,10 @@ impl DirectXRenderer {
             }
 
             old.0 = self.direct_composition.take();
+            if keep_showing && let Some(comp) = &mut old.0 {
+                comp.flat = None;
+                comp.charts.release_transient();
+            }
             old.2 = self.devices.take();
             if !keep_showing {
                 // With what an unfinished change still kept on screen.
@@ -568,12 +593,9 @@ impl DirectXRenderer {
         let chart_layers = match &direct_composition {
             Some(composition) => composition.charts.enabled(),
             // As the composition bound later will find.
-            None if self.retired.is_some() => devices
-                .dxgi_device
-                .as_ref()
-                .is_some_and(|dxgi| {
-                    chart_composition::ChartComposition::new(dxgi, self.hwnd).enabled()
-                }),
+            None if self.retired.is_some() => devices.dxgi_device.as_ref().is_some_and(|dxgi| {
+                chart_composition::ChartComposition::new(dxgi, self.hwnd).enabled()
+            }),
             None => false,
         };
 
@@ -644,7 +666,19 @@ impl DirectXRenderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         crate::frame_trace::record(6, u64::from(scene.animated_order.is_some()));
-        self.atlas.finish_page_updates(true);
+        let software_device = self.request == gpui::WindowsGraphicsRequest::Software
+            || self
+                .direct_composition
+                .as_ref()
+                .is_some_and(|c| c.charts.is_software());
+        let has_wide_charts = !software_device
+            && (scene.animated_order.is_some()
+                || scene.polychrome_sprites.iter().any(|s| {
+                    s.pad == PolychromeSprite::IN_SCENE_AREA_FILTER
+                        || s.bounds.size.width.0 > 1024.
+                        || s.bounds.size.height.0 > 1024.
+                }));
+        self.atlas.finish_page_updates(has_wide_charts);
         if self.skip_draws {
             // skip drawing this frame, we just recovered from a device lost event
             // and so likely do not have the textures anymore that are required for drawing
@@ -698,10 +732,11 @@ impl DirectXRenderer {
                 comp.charts.invalidate_frame_cache();
             }
         }
+        let mut frame_stationary = None;
         let updated = if force {
             Ok(false)
         } else {
-            self.update_chart_tree(scene, background_appearance)
+            self.update_chart_tree_cached(scene, background_appearance, &mut frame_stationary)
         };
         match updated {
             Ok(true) => return Ok(()),
@@ -720,7 +755,9 @@ impl DirectXRenderer {
             .as_ref()
             .is_some_and(|c| c.charts.moving_tree());
         let backdrop_patch = (!force)
-            .then(|| self.plan_chart_backdrop(scene, background_appearance))
+            .then(|| {
+                self.plan_chart_backdrop_cached(scene, background_appearance, &mut frame_stationary)
+            })
             .flatten();
         let partial = !tree_was_moving || backdrop_patch.is_some();
         // The compositor shows the charts of a patched frame: only the
@@ -745,14 +782,16 @@ impl DirectXRenderer {
             self.render(scene, background_appearance, partial, None)?;
         }
         // Compositor visuals pay off for charts that move between paints.
-        // Promoting still charts started a backdrop scan and painted the
-        // foreground on every paint, and a paint with the next revision
-        // restarted them before they could finish.
-        let moving = self
-            .charts_moved
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
+        // Promoting still charts, or promoting while a scroll container or
+        // sliding page is actively changing revisions every frame, started a
+        // backdrop scan and painted the foreground only to discard them on the
+        // following frame.
+        let moving = !self.scroll_moved
+            && self
+                .charts_moved
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
         let installed = if moving {
-            self.install_chart_tree(scene, background_appearance)
+            self.install_chart_tree_cached(scene, background_appearance, &mut frame_stationary)
         } else {
             Ok(false)
         };
@@ -881,6 +920,7 @@ impl DirectXRenderer {
         };
         // A list that only scrolled is copied from the last frame.
         let scroll = self.note_scroll(scene);
+        self.scroll_moved = scroll.moved;
         let copied = if cache && partial && only.is_none() && scene.surfaces.is_empty() {
             self.render_scrolled(scene, &batches, background_appearance, &scroll, &mut report)
         } else {
@@ -898,6 +938,7 @@ impl DirectXRenderer {
                     background_appearance,
                     partial,
                     only,
+                    scroll.moved,
                     &mut report,
                 ),
                 _ => self.render_whole(
@@ -1053,6 +1094,9 @@ impl DirectXRenderer {
         }
         self.atlas.finish_page_updates(false);
         self.release_path_targets();
+        if let Some(comp) = &mut self.direct_composition {
+            comp.charts.release_transient();
+        }
         self.width = width;
         self.height = height;
 
@@ -1153,7 +1197,7 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    fn draw_shadows(&mut self, start: usize, len: usize) -> Result<()> {
+    fn draw_shadows_fast(&mut self, start: usize, len: usize, rebind: bool) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
@@ -1163,10 +1207,11 @@ impl DirectXRenderer {
             &self.globals.batch_params,
             start as u32,
             len as u32,
+            rebind,
         )
     }
 
-    fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
+    fn draw_quads_fast(&mut self, start: usize, len: usize, rebind: bool) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
@@ -1176,6 +1221,7 @@ impl DirectXRenderer {
             &self.globals.batch_params,
             start as u32,
             len as u32,
+            rebind,
         )
     }
 
@@ -1300,7 +1346,7 @@ impl DirectXRenderer {
         )
     }
 
-    fn draw_underlines(&mut self, start: usize, len: usize) -> Result<()> {
+    fn draw_underlines_fast(&mut self, start: usize, len: usize, rebind: bool) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
@@ -1310,81 +1356,85 @@ impl DirectXRenderer {
             &self.globals.batch_params,
             start as u32,
             len as u32,
+            rebind,
         )
     }
 
-    fn draw_monochrome_sprites(
+    fn draw_monochrome_sprites_fast(
         &mut self,
-        texture_id: AtlasTextureId,
+        texture_view: Option<[Option<ID3D11ShaderResourceView>; 1]>,
         start: usize,
         len: usize,
+        rebind: bool,
     ) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
+        let Some(texture_view) = texture_view else {
             return Ok(());
         };
         self.pipelines.mono_sprites.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
             &self.globals.batch_params,
-            slice::from_ref(&self.globals.sampler),
             start as u32,
             len as u32,
             None,
+            rebind,
         )
     }
 
-    fn draw_subpixel_sprites(
+    fn draw_subpixel_sprites_fast(
         &mut self,
-        texture_id: AtlasTextureId,
+        texture_view: Option<[Option<ID3D11ShaderResourceView>; 1]>,
         start: usize,
         len: usize,
+        rebind: bool,
     ) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
+        let Some(texture_view) = texture_view else {
             return Ok(());
         };
         self.pipelines.subpixel_sprites.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
             &self.globals.batch_params,
-            slice::from_ref(&self.globals.sampler),
             start as u32,
             len as u32,
             None,
+            rebind,
         )
     }
 
-    fn draw_polychrome_sprites(
+    fn draw_polychrome_sprites_fast(
         &mut self,
-        texture_id: AtlasTextureId,
+        texture_view: Option<[Option<ID3D11ShaderResourceView>; 1]>,
         start: usize,
         len: usize,
+        rebind: bool,
     ) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        let Some(texture_view) = self.atlas.get_texture_view(texture_id) else {
+        let Some(texture_view) = texture_view else {
             return Ok(());
         };
         self.pipelines.poly_sprites.draw_range_with_texture(
             &devices.device_context,
             &texture_view,
             &self.globals.batch_params,
-            slice::from_ref(&self.globals.sampler),
             start as u32,
             len as u32,
             self.resources
                 .as_ref()
                 .is_some_and(|r| r.compose_prefix)
                 .then_some(&self.globals.replacement_blend),
+            rebind,
         )
     }
 
@@ -1471,7 +1521,7 @@ impl DirectXResources {
 
         let (render_target, render_target_view, viewport) =
             create_resources(devices, &swap_chain, width, height)?;
-        if std::env::var_os("ARGUS_GPUI_DIAGNOSTICS").is_some()
+        if chart_composition::diagnostics()
             && let Ok(desc) = unsafe { swap_chain.GetDesc1() }
         {
             println!(
@@ -1505,6 +1555,7 @@ impl DirectXResources {
             render_target_view,
             paths: None,
             scroll_copy: None,
+            scroll_scratch: Default::default(),
             viewport,
         })
     }
@@ -1527,7 +1578,7 @@ impl DirectXResources {
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         self.paths = None;
-        self.scroll_copy = None;
+        self.scroll_scratch = Default::default();
         self.viewport = viewport;
         Ok(())
     }
@@ -1660,6 +1711,19 @@ impl DirectXRenderPipelines {
             subpixel_sprites,
             poly_sprites,
         })
+    }
+
+    pub(super) fn shrink_idle(&mut self, device: &ID3D11Device) -> Result<()> {
+        self.uploaded_revision = None;
+        self.shadow_pipeline.shrink_idle(device)?;
+        self.quad_pipeline.shrink_idle(device)?;
+        self.path_rasterization_pipeline.shrink_idle(device)?;
+        self.path_sprite_pipeline.shrink_idle(device)?;
+        self.underline_pipeline.shrink_idle(device)?;
+        self.mono_sprites.shrink_idle(device)?;
+        self.subpixel_sprites.shrink_idle(device)?;
+        self.poly_sprites.shrink_idle(device)?;
+        Ok(())
     }
 }
 
@@ -1840,6 +1904,7 @@ struct PipelineState<T> {
     fragment: ID3D11PixelShader,
     buffer: ID3D11Buffer,
     buffer_size: usize,
+    initial_size: usize,
     view: Option<ID3D11ShaderResourceView>,
     blend_state: ID3D11BlendState,
     _marker: std::marker::PhantomData<T>,
@@ -1875,10 +1940,23 @@ impl<T> PipelineState<T> {
             fragment,
             buffer,
             buffer_size,
+            initial_size: buffer_size,
             view,
             blend_state,
             _marker: std::marker::PhantomData,
         })
+    }
+
+    fn shrink_idle(&mut self, device: &ID3D11Device) -> Result<()> {
+        if self.buffer_size <= self.initial_size.saturating_mul(4) {
+            return Ok(());
+        }
+        let buffer = create_buffer(device, std::mem::size_of::<T>(), self.initial_size)?;
+        let view = create_buffer_view(device, &buffer)?;
+        self.buffer = buffer;
+        self.view = view;
+        self.buffer_size = self.initial_size;
+        Ok(())
     }
 
     fn update_buffer(
@@ -1974,6 +2052,7 @@ impl<T> PipelineState<T> {
         batch_params: &BatchConstants,
         first_instance: u32,
         instance_count: u32,
+        rebind: bool,
     ) -> Result<()> {
         anyhow::ensure!(
             first_instance as usize + instance_count as usize <= self.buffer_size,
@@ -1981,14 +2060,15 @@ impl<T> PipelineState<T> {
             self.label
         );
         batch_params.bind(device_context, first_instance)?;
-        set_pipeline_state(
-            device_context,
-            slice::from_ref(&self.view),
-            D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
-            &self.vertex,
-            &self.fragment,
-            &self.blend_state,
-        );
+        if rebind {
+            unsafe {
+                device_context.VSSetShaderResources(1, Some(slice::from_ref(&self.view)));
+                device_context.PSSetShaderResources(1, Some(slice::from_ref(&self.view)));
+                device_context.VSSetShader(&self.vertex, None);
+                device_context.PSSetShader(&self.fragment, None);
+                device_context.OMSetBlendState(&self.blend_state, None, 0xFFFFFFFF);
+            }
+        }
         unsafe {
             self.draw_calls.set(self.draw_calls.get().wrapping_add(1));
             device_context.DrawInstanced(4, instance_count, 0, 0);
@@ -1996,15 +2076,16 @@ impl<T> PipelineState<T> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_range_with_texture(
         &self,
         device_context: &ID3D11DeviceContext,
         texture: &[Option<ID3D11ShaderResourceView>],
         batch_params: &BatchConstants,
-        sampler: &[Option<ID3D11SamplerState>],
         first_instance: u32,
         instance_count: u32,
         blend: Option<&ID3D11BlendState>,
+        rebind: bool,
     ) -> Result<()> {
         anyhow::ensure!(
             first_instance as usize + instance_count as usize <= self.buffer_size,
@@ -2012,16 +2093,20 @@ impl<T> PipelineState<T> {
             self.label
         );
         batch_params.bind(device_context, first_instance)?;
-        set_pipeline_state(
-            device_context,
-            slice::from_ref(&self.view),
-            D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
-            &self.vertex,
-            &self.fragment,
-            blend.unwrap_or(&self.blend_state),
-        );
+        if rebind {
+            unsafe {
+                device_context.VSSetShaderResources(1, Some(slice::from_ref(&self.view)));
+                device_context.PSSetShaderResources(1, Some(slice::from_ref(&self.view)));
+                device_context.VSSetShader(&self.vertex, None);
+                device_context.PSSetShader(&self.fragment, None);
+                device_context.OMSetBlendState(
+                    blend.unwrap_or(&self.blend_state),
+                    None,
+                    0xFFFFFFFF,
+                );
+            }
+        }
         unsafe {
-            device_context.PSSetSamplers(0, Some(sampler));
             device_context.VSSetShaderResources(0, Some(texture));
             device_context.PSSetShaderResources(0, Some(texture));
             self.draw_calls.set(self.draw_calls.get().wrapping_add(1));

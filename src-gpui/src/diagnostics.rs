@@ -167,11 +167,6 @@ pub fn log_hardware_once(s: &Snapshot) {
         return;
     }
     let hw = &s.hardware;
-    let temperature = if hw.thermal.is_empty() {
-        "none (no ACPI thermal zone)".to_string()
-    } else {
-        format!("ACPI thermal zones {}", hw.thermal.len())
-    };
     let power = match (hw.power.package, hw.power.cores) {
         (Some(_), Some(_)) => "package and cores",
         (Some(_), None) => "package",
@@ -183,7 +178,7 @@ pub fn log_hardware_once(s: &Snapshot) {
         .map_or_else(|| "unavailable".to_owned(), |mhz| format!("{mhz} MHz"));
     let clocks_read = hw.core_mhz.iter().filter(|mhz| **mhz > 0).count();
     log::info!(
-        "cpu: model=\"{}\"; family={}; model_id={}; stepping={}; {} logical; temperature: {temperature}; CPU power: {power}; clock: {clock}; per-processor clocks: {clocks_read}/{}",
+        "cpu: model=\"{}\"; family={}; model_id={}; stepping={}; {} logical; CPU power: {power}; clock: {clock}; per-processor clocks: {clocks_read}/{}",
         hardware_label(&hw.cpu.name),
         hw.cpu.family,
         hw.cpu.model,
@@ -301,16 +296,13 @@ pub fn log_privileged_state() {
                     .map(|issue| format!(", error: {issue}"))
                     .unwrap_or_default(),
             ),
-            Err(e) => log::warn!(
-                "privileged service status unavailable: {}",
-                argus_core::diagnostics::failure(&e)
-            ),
+            Err(e) => log::warn!("privileged service status unavailable: {}", e.diagnostic()),
         }
         match argus_service::taskmgr::status() {
             Ok(s) => log::info!("task manager replacement: {}", s.summary()),
             Err(e) => log::warn!(
                 "task manager replacement status unavailable: {}",
-                argus_core::diagnostics::failure(&e)
+                e.diagnostic()
             ),
         }
     });

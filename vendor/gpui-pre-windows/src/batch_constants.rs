@@ -41,7 +41,7 @@ impl BatchConstants {
         } else {
             None
         };
-        if std::env::var_os("ARGUS_GPUI_DIAGNOSTICS").is_some() {
+        if chart_composition::diagnostics() {
             println!(
                 "{{\"event\":\"gpu-batch-constants\",\"offsetting\":{}}}",
                 context.is_some()
@@ -56,6 +56,12 @@ impl BatchConstants {
             active: 0,
         })
     }
+    pub(super) fn release_idle(&mut self) {
+        self.buffers = Vec::new();
+        self.indices = Vec::new();
+        self.staging = Vec::new();
+        self.active = 0;
+    }
     pub(super) fn prepare(
         &mut self,
         device: &ID3D11Device,
@@ -65,24 +71,29 @@ impl BatchConstants {
         if self.context.is_none() {
             return Ok(());
         }
-        let indices = batches
-            .iter()
-            .map(|batch| match batch {
-                PrimitiveBatch::Shadows(range)
-                | PrimitiveBatch::Quads(range)
-                | PrimitiveBatch::Underlines(range) => range.start as u32,
-                PrimitiveBatch::MonochromeSprites { range, .. }
-                | PrimitiveBatch::SubpixelSprites { range, .. }
-                | PrimitiveBatch::PolychromeSprites { range, .. } => range.start as u32,
-                PrimitiveBatch::Paths(_) | PrimitiveBatch::Surfaces(_) => 0,
-            })
-            .collect::<Vec<_>>();
-        if self.indices == indices {
+        let batch_start = |batch: &PrimitiveBatch| match batch {
+            PrimitiveBatch::Shadows(range)
+            | PrimitiveBatch::Quads(range)
+            | PrimitiveBatch::Underlines(range) => range.start as u32,
+            PrimitiveBatch::MonochromeSprites { range, .. }
+            | PrimitiveBatch::SubpixelSprites { range, .. }
+            | PrimitiveBatch::PolychromeSprites { range, .. } => range.start as u32,
+            PrimitiveBatch::Paths(_) | PrimitiveBatch::Surfaces(_) => 0,
+        };
+        if self.indices.len() == batches.len()
+            && self
+                .indices
+                .iter()
+                .copied()
+                .eq(batches.iter().map(batch_start))
+        {
             return Ok(());
         }
+        self.indices.clear();
+        self.indices.extend(batches.iter().map(batch_start));
         self.staging.clear();
         self.staging
-            .extend(indices.iter().map(|&start_index| BatchSlot {
+            .extend(self.indices.iter().map(|&start_index| BatchSlot {
                 start_index,
                 padding: [0; CONSTANTS_PER_BATCH * 4 - 1],
             }));
@@ -101,7 +112,6 @@ impl BatchConstants {
                 slots,
             )?;
         }
-        self.indices = indices;
         Ok(())
     }
     pub(super) fn bind(&self, context: &ID3D11DeviceContext, first_instance: u32) -> Result<()> {
