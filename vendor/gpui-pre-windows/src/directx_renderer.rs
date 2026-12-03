@@ -47,8 +47,8 @@ use frame_damage::{Damage, Frames, merge_damage, overlaps, passes, present_regio
 #[path = "scene_split.rs"]
 mod scene_split;
 use scene_split::{
-    batch_last_order, independent_sprite_regions, primitive_count, split_batches, subtract_rect,
-    suffix_damage,
+    ChartBoundary, batch_last_order, independent_sprite_regions, primitive_count, split_batches,
+    subtract_rect, suffix_damage,
 };
 #[path = "retained_frame.rs"]
 mod retained_frame;
@@ -90,6 +90,8 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    /// Requested and presented dim clocks survive surface and device replacement.
+    overlay_clock: Option<(OverlayFade, OverlayFade)>,
     font_info: &'static FontInfo,
     /// Atlas tiles uploaded since the last frame was rendered.
     fresh: scene_cache::FreshTiles,
@@ -97,10 +99,7 @@ pub(crate) struct DirectXRenderer {
     /// their buffers.
     local: Scene,
     local_batches: Vec<PrimitiveBatch>,
-    /// When a scene last moved something without a paint (chart curves,
-    /// load bars), and the revision of the scene last drawn.
-    charts_moved: Option<std::time::Instant>,
-    drawn_revision: u64,
+    chart_motion: chart_composition::ChartMotion,
 
     width: u32,
     height: u32,
@@ -114,13 +113,16 @@ pub(crate) struct DirectXRenderer {
     /// The adapter request the devices were created for.
     request: gpui::WindowsGraphicsRequest,
     /// What showed the window before a requested change of device, still on
-    /// screen until the new device has presented a frame
+    /// screen until the new device has presented a frame or the window hides
     /// (`finish_device_change`).
     retired: Option<Retired>,
+    /// Whether the composed swap chain still awaits DirectComposition binding
+    /// on its first successful present (`finish_device_change`).
+    swapchain_bind_pending: bool,
     /// The scroll containers of earlier scenes, by id, with the frame sequence last prepainted.
     scroll_seen: std::collections::HashMap<usize, (ScrollRegion, u64)>,
     scroll_seq: u64,
-    scroll_moved: bool,
+    scroll_blocks_charts: bool,
 }
 
 /// The objects of a replaced device that still works, released in this
@@ -149,7 +151,9 @@ struct DirectXResources {
     prefix: Option<ID3D11Texture2D>,
     prefix_view: Option<ID3D11ShaderResourceView>,
     compose_prefix: bool,
-    prefix_key: Option<(u64, usize, bool)>,
+    prefix_key: Option<(u64, ChartBoundary, bool)>,
+    /// Changes only when pixels are written to the prefix texture.
+    prefix_generation: u64,
     /// The prefix ink of the last frame drawn over a cached prefix.
     prefix_snapshot: Option<scene_cache::Snapshot>,
     prefix_scissor: ID3D11RasterizerState,
@@ -174,6 +178,7 @@ struct DirectXResources {
     paths: Option<PathTargets>,
     /// The last frame, kept while a list scrolls (`scroll_copy`).
     scroll_copy: Option<scroll_copy::ScrollCopy>,
+    scroll_copy_retry_at: Option<std::time::Instant>,
     scroll_scratch: scene_cache::ScrollScratch,
 
     // Cached viewport
@@ -315,21 +320,22 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
+            overlay_clock: None,
             font_info: Self::get_font_info(),
             fresh: Default::default(),
             local: Scene::default(),
             local_batches: Vec::new(),
-            charts_moved: None,
-            drawn_revision: 0,
+            chart_motion: Default::default(),
             width: 1,
             height: 1,
             skip_draws: false,
             disable_direct_composition,
             request: directx_devices.request,
             retired: None,
+            swapchain_bind_pending: false,
             scroll_seen: Default::default(),
             scroll_seq: 0,
-            scroll_moved: false,
+            scroll_blocks_charts: false,
         })
     }
 
@@ -486,13 +492,29 @@ impl DirectXRenderer {
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+        let visible = unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+            IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool()
+        };
+        self.handle_device_lost_for_visibility(directx_devices, visible)
+    }
+
+    pub(super) fn handle_device_lost_for_visibility(
+        &mut self,
+        directx_devices: &DirectXDevices,
+        visible_unminimized: bool,
+    ) -> Result<()> {
         try_to_recover_from_device_lost(|| {
-            self.handle_device_lost_impl(directx_devices)
+            self.handle_device_lost_impl(directx_devices, visible_unminimized)
                 .context("DirectXRenderer handling device lost")
         })
     }
 
-    fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+    fn handle_device_lost_impl(
+        &mut self,
+        directx_devices: &DirectXDevices,
+        visible_unminimized: bool,
+    ) -> Result<()> {
         let disable_direct_composition = self.disable_direct_composition;
         let hwnd_swap_chain = disable_direct_composition || windows_opaque_window_requested();
         // A requested change of renderer leaves a working device behind. Its
@@ -503,14 +525,12 @@ impl DirectXRenderer {
         // minimized, so only a composed, visible window keeps the old frame.
         let keep_showing = directx_devices.request != self.request
             && !hwnd_swap_chain
+            && (self.direct_composition.is_some() || self.retired.is_some())
             && self
                 .devices
                 .as_ref()
                 .is_some_and(|devices| unsafe { devices.device.GetDeviceRemovedReason() }.is_ok())
-            && unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
-                IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool()
-            };
+            && visible_unminimized;
 
         unsafe {
             #[cfg(debug_assertions)]
@@ -560,6 +580,7 @@ impl DirectXRenderer {
             } else if self.retired.is_none() {
                 self.retired = Some(old);
             }
+            self.swapchain_bind_pending = keep_showing;
             // Otherwise an earlier change still waits for its first frame:
             // what it replaced stays on screen, what it made is released.
         }
@@ -581,7 +602,7 @@ impl DirectXRenderer {
 
         // While the old frame is shown, the window's target is still that of
         // the old device: this one is bound after its first present.
-        let direct_composition = if self.retired.is_some() {
+        let direct_composition = if self.swapchain_bind_pending {
             None
         } else {
             DirectComposition::for_window(
@@ -593,9 +614,11 @@ impl DirectXRenderer {
         let chart_layers = match &direct_composition {
             Some(composition) => composition.charts.enabled(),
             // As the composition bound later will find.
-            None if self.retired.is_some() => devices.dxgi_device.as_ref().is_some_and(|dxgi| {
-                chart_composition::ChartComposition::new(dxgi, self.hwnd).enabled()
-            }),
+            None if self.swapchain_bind_pending => {
+                devices.dxgi_device.as_ref().is_some_and(|dxgi| {
+                    chart_composition::ChartComposition::new(dxgi, self.hwnd).enabled()
+                })
+            }
             None => false,
         };
 
@@ -629,13 +652,14 @@ impl DirectXRenderer {
     /// goes right before the new one is made, since a window has one of a
     /// kind. A failure leaves the change unfinished for the next frame.
     fn finish_device_change(&mut self) -> Result<()> {
-        let Some(retired) = &mut self.retired else {
+        if !self.swapchain_bind_pending {
             return Ok(());
-        };
+        }
         // Only the target goes between the two: releasing a swap chain and
         // its device takes long enough for the compositor to show the window
-        // without either.
-        let Retired(old_composition, old_resources, old_devices) = std::mem::take(retired);
+        // without either. Hiding beforehand may already have dropped `retired`.
+        let Retired(old_composition, old_resources, old_devices) =
+            self.retired.take().unwrap_or_default();
         let devices = self.devices.as_ref().context("devices missing")?;
         let resources = self.resources.as_ref().context("resources missing")?;
         let bound = DirectComposition::for_window_after(
@@ -656,7 +680,7 @@ impl DirectXRenderer {
         drop(old_resources);
         drop(old_devices);
         self.direct_composition = bound?;
-        self.retired = None;
+        self.swapchain_bind_pending = false;
         Ok(())
     }
 
@@ -690,12 +714,11 @@ impl DirectXRenderer {
         // Kept until a frame is rendered: chart frames that only move
         // compositor visuals compare with the last rendered frame as well.
         self.fresh.extend(self.atlas.take_fresh_tiles());
-        // Drawn again without a paint, the scene moved something in place.
-        if scene.paint_revision != 0 && scene.paint_revision == self.drawn_revision {
-            self.charts_moved = Some(std::time::Instant::now());
-        }
-        self.drawn_revision = scene.paint_revision;
+        self.chart_motion.observe(scene);
         if let Some(order) = scene.composition_overlay
+            && scene
+                .overlay_fade
+                .is_none_or(|(fade, _)| !fade.duration.is_zero())
             && self.supports_composition_overlay()
         {
             match self.present_composition_overlay(scene, order) {
@@ -709,12 +732,14 @@ impl DirectXRenderer {
                     if let Some(resources) = &mut self.resources {
                         resources.forget();
                     }
-                    // Keep the previous image until the requested animation frame
-                    // repaints the overlay with the single-surface fallback.
-                    return Ok(());
+                    // The scene includes the ordinary fill at this frame's
+                    // opacity, even if the failed overlay was already at rest.
                 }
             }
         }
+        // A fixed dim can already be visible on the flat window when a
+        // replacement device first becomes available for layered drawing.
+        self.overlay_clock = scene.overlay_fade.map(|(fade, _)| (fade, fade));
         if self
             .direct_composition
             .as_ref()
@@ -732,8 +757,13 @@ impl DirectXRenderer {
                 comp.charts.invalidate_frame_cache();
             }
         }
+        let tree_was_moving = self
+            .direct_composition
+            .as_ref()
+            .is_some_and(|c| c.charts.moving_tree());
+        let prefer_scroll_copy = tree_was_moving && self.scroll_moved(scene);
         let mut frame_stationary = None;
-        let updated = if force {
+        let updated = if force || prefer_scroll_copy {
             Ok(false)
         } else {
             self.update_chart_tree_cached(scene, background_appearance, &mut frame_stationary)
@@ -750,11 +780,7 @@ impl DirectXRenderer {
             .direct_composition
             .as_ref()
             .is_some_and(|c| c.charts.active());
-        let tree_was_moving = self
-            .direct_composition
-            .as_ref()
-            .is_some_and(|c| c.charts.moving_tree());
-        let backdrop_patch = (!force)
+        let mut backdrop_patch = (!force && !prefer_scroll_copy)
             .then(|| {
                 self.plan_chart_backdrop_cached(scene, background_appearance, &mut frame_stationary)
             })
@@ -762,8 +788,19 @@ impl DirectXRenderer {
         let partial = !tree_was_moving || backdrop_patch.is_some();
         // The compositor shows the charts of a patched frame: only the
         // patched rectangle of the render target reaches the screen.
-        let only = backdrop_patch.as_ref().map(|patch| patch.rect());
-        self.render(scene, background_appearance, partial, only)?;
+        // Consume newly uploaded glyphs and icons once, including updates to
+        // the cached back buffer that a later flat frame may need.
+        if !self.fresh.is_empty()
+            || !backdrop_patch
+                .as_ref()
+                .is_some_and(|patch| patch.foreground_only())
+        {
+            let only = backdrop_patch.as_ref().map(|patch| patch.frame_rect());
+            let prefix = backdrop_patch
+                .as_mut()
+                .and_then(|patch| patch.take_prefix_repair());
+            self.render_with_prefix(scene, background_appearance, partial, only, prefix)?;
+        }
         let mut restore_root = was_composited;
         if let Some(patch) = backdrop_patch {
             match self.patch_chart_backdrop(scene, background_appearance, patch) {
@@ -786,10 +823,7 @@ impl DirectXRenderer {
         // sliding page is actively changing revisions every frame, started a
         // backdrop scan and painted the foreground only to discard them on the
         // following frame.
-        let moving = !self.scroll_moved
-            && self
-                .charts_moved
-                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3));
+        let moving = !self.scroll_blocks_charts && self.chart_motion.recent();
         let installed = if moving {
             self.install_chart_tree_cached(scene, background_appearance, &mut frame_stationary)
         } else {
@@ -841,11 +875,30 @@ impl DirectXRenderer {
         bound?;
         if restore_root {
             let comp = self.direct_composition.as_mut().unwrap();
-            unsafe {
-                comp.comp_target.SetRoot(comp.swap_visual.as_ref())?;
-                comp.comp_device.Commit()?;
+            let bound = unsafe {
+                comp.comp_target
+                    .SetRoot(comp.swap_visual.as_ref())
+                    .and_then(|()| comp.comp_device.Commit())
+            };
+            if let Err(error) = bound {
+                // The flip succeeded, so the last chart bitmap can no longer
+                // accept incremental updates. Keep it alive until a retry binds
+                // the swap chain, as for other compositor failures above.
+                comp.charts.disable();
+                return Err(error.into());
             }
             comp.charts.deactivate();
+            if chart_composition::diagnostics() {
+                println!(
+                    "{{\"event\":\"gpu-chart-detached\",\"width\":{},\"height\":{}}}",
+                    self.width, self.height
+                );
+            }
+        }
+        if let Some(comp) = &mut self.direct_composition {
+            comp.charts.release_unused_surfaces(scene);
+            comp.charts
+                .commit_surface_releases(&comp.comp_device, false)?;
         }
         Ok(())
     }
@@ -866,6 +919,17 @@ impl DirectXRenderer {
         partial: bool,
         only: Option<RECT>,
     ) -> Result<()> {
+        self.render_with_prefix(scene, background_appearance, partial, only, None)
+    }
+
+    fn render_with_prefix(
+        &mut self,
+        scene: &Scene,
+        background_appearance: WindowBackgroundAppearance,
+        partial: bool,
+        only: Option<RECT>,
+        verified_prefix: Option<(scene_cache::Snapshot, RECT)>,
+    ) -> Result<()> {
         static CACHE: OnceLock<bool> = OnceLock::new();
         let cache =
             *CACHE.get_or_init(|| std::env::var_os("ARGUS_GPUI_DISABLE_SCENE_CACHE").is_none());
@@ -874,23 +938,14 @@ impl DirectXRenderer {
         // A complete interaction paint has not run a bounds-only update yet.
         // Its filtered chart images already identify the same suffix, so keep
         // the static cache available while views animate or the pointer moves.
-        let animated_order = scene
-            .animated_order
-            .or_else(|| {
-                scene
-                    .polychrome_sprites
-                    .iter()
-                    .filter(|sprite| sprite.pad == PolychromeSprite::IN_SCENE_AREA_FILTER)
-                    .map(|sprite| sprite.order)
-                    .min()
-            })
-            .filter(|_| scene.surfaces.is_empty() && cache);
-        let batches = split_batches(scene, animated_order);
+        let animated_order =
+            ChartBoundary::for_scene(scene).filter(|_| scene.surfaces.is_empty() && cache);
+        let batches = split_batches(scene, animated_order.map(|boundary| boundary.order));
         let prefix_end = animated_order
             .and_then(|order| {
                 batches
                     .iter()
-                    .position(|batch| batch_last_order(scene, batch) >= order)
+                    .position(|batch| order.starts_suffix(scene, batch))
             })
             .filter(|end| *end > 0 && scene.paint_revision != 0);
         self.fresh.extend(self.atlas.take_fresh_tiles());
@@ -920,7 +975,7 @@ impl DirectXRenderer {
         };
         // A list that only scrolled is copied from the last frame.
         let scroll = self.note_scroll(scene);
-        self.scroll_moved = scroll.moved;
+        self.scroll_blocks_charts = scroll.moved;
         let copied = if cache && partial && only.is_none() && scene.surfaces.is_empty() {
             self.render_scrolled(scene, &batches, background_appearance, &scroll, &mut report)
         } else {
@@ -938,7 +993,8 @@ impl DirectXRenderer {
                     background_appearance,
                     partial,
                     only,
-                    scroll.moved,
+                    self.scroll_blocks_charts,
+                    verified_prefix,
                     &mut report,
                 ),
                 _ => self.render_whole(
@@ -1095,7 +1151,7 @@ impl DirectXRenderer {
         self.atlas.finish_page_updates(false);
         self.release_path_targets();
         if let Some(comp) = &mut self.direct_composition {
-            comp.charts.release_transient();
+            comp.charts.resize_surfaces(width, height);
         }
         self.width = width;
         self.height = height;
@@ -1541,6 +1597,7 @@ impl DirectXResources {
             prefix_view: None,
             compose_prefix: false,
             prefix_key: None,
+            prefix_generation: 0,
             prefix_snapshot: None,
             prefix_scissor,
             rasterizer,
@@ -1555,6 +1612,7 @@ impl DirectXResources {
             render_target_view,
             paths: None,
             scroll_copy: None,
+            scroll_copy_retry_at: None,
             scroll_scratch: Default::default(),
             viewport,
         })
@@ -1589,6 +1647,7 @@ impl DirectXResources {
         self.prefix_key = None;
         self.prefix_snapshot = None;
         self.scroll_copy = None;
+        self.scroll_copy_retry_at = None;
         self.forget_frames();
     }
 

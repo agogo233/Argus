@@ -1,10 +1,21 @@
 // Which checks a set of changed files calls for (scripts/verify.mjs): the
 // "验证范围与频率" table of AGENTS.md as rules from paths to commands. Pure,
 // so that the plan for given files can be tested.
+import { CRATES } from "./module-cycles.mjs";
 
 /** Locale-tagged environment of Rust tests, as CI runs them (English Windows). */
 const TEST_ENV = { ARGUS_LOCALE: "en-US" };
 const RUST_TARGET = ["--target-dir", "target/rust-analyzer"];
+
+/**
+ * The packages held to compile off Windows (docs/development/build.md): the
+ * domain model, the interface's logic outside GPUI and the use cases. A
+ * change to any of them lints all three for a macOS target, since the later
+ * ones depend on the first (`pnpm check:portable`, a step of check.yml).
+ */
+export const PORTABLE_PACKAGES = ["argus-core", "argus-view-logic", "argus-app"];
+const PORTABLE_TARGET = "aarch64-apple-darwin";
+const PORTABLE_CLIPPY = ["clippy", "--locked", "--target", PORTABLE_TARGET, ...PORTABLE_PACKAGES.flatMap((p) => ["-p", p]), ...RUST_TARGET, "--", "-D", "warnings"];
 
 /**
  * Step files (tools/window-probe/steps) to run when a source file changes,
@@ -18,6 +29,7 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/pages\/(history|watch)\/|^crates\/argus-view-logic\/src\/history_series\.rs$/, ["history-page", "history-menus", "history-picker"]],
   [/^src-gpui\/src\/frontend\/pages\/history\/settings\.rs$/, ["history-settings"]],
   [/^src-gpui\/src\/frontend\/pages\/performance\/disk_details|^crates\/argus-view-logic\/src\/disk_health_sheet\.rs$/, ["disk-details-layout", "disk-details-held", "disk-counters-unavailable"]],
+  [/^src-gpui\/src\/disk_reads\.rs$|^crates\/argus-app\/src\/read_marker\.rs$/, ["disk-details-held"]],
   [/^src-gpui\/src\/frontend\/pages\/performance/, ["performance-menus", "cpu-cores", "device-order", "gpu-low-power"]],
   [/^src-gpui\/src\/frontend\/(charts|gpu_usage|hundred)|^crates\/argus-view-logic\/src\/gpu_usage\.rs$/, ["performance-menus", "cpu-cores", "gpu-low-power", "desk-live"]],
   [/^src-gpui\/src\/frontend\/pages\/(settings\/|section_rail\.rs$)/, ["section-rail", "service-damaged", "hardware-acceleration", "history-settings"]],
@@ -33,8 +45,9 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/menus\.rs$/, ["header-menu", "performance-menus", "history-menus", "process-tree", "process-dump", "process-copy", "process-window"]],
   [/^src-gpui\/src\/frontend\/(lists|collation|type_search)\.rs$|^crates\/argus-view-logic\/src\/collation\.rs$/, ["process-tree", "process-groups", "process-order-held", "process-visibility"]],
   [/^src-gpui\/src\/frontend\/(users|visibility)\.rs$|^crates\/argus-view-logic\/src\/visibility\.rs$/, ["process-users", "process-visibility"]],
-  [/^src-gpui\/src\/frontend\/(monitors|tray\/monitor)|^src-gpui\/src\/shell\/(desk|taskbar|taskbar_draw|displays)\.rs$|^crates\/argus-view-logic\/src\/(taskbar_layout(\.rs$|\/)|monitor_projection\.rs$)/, ["monitors", "monitor-display", "monitor-order", "monitor-metrics", "monitor-vertical", "desk-looks", "desk-start", "desk-live"]],
-  [/^src-gpui\/src\/frontend\/tray|^src-gpui\/src\/shell\/(tray|flyout|main_wndproc)/, ["tray-flyouts", "tray-reopen", "tray-page", "tray-icon"]],
+  [/^src-gpui\/src\/frontend\/(monitors|tray\/monitor)|^src-gpui\/src\/shell\/(desk|taskbar|taskbar_draw|displays|gdi_icon)\.rs$|^crates\/argus-view-logic\/src\/(taskbar_layout(\.rs$|\/)|monitor_projection\.rs$)/, ["monitors", "monitor-display", "monitor-order", "monitor-metrics", "monitor-vertical", "desk-looks", "desk-start", "desk-live"]],
+  [/^src-gpui\/src\/frontend\/tray|^src-gpui\/src\/shell(\.rs$|\/(tray|flyout|foreground|gdi_icon|main_wndproc))/, ["tray-flyouts", "tray-reopen", "tray-page", "tray-icon"]],
+  [/^src-gpui\/src\/errors\.rs$/, ["service-damaged", "criticality-unknown", "file-lock-layout"]],
   [/^src-gpui\/src\/frontend\/caption\.rs$/, ["caption-buttons"]],
   [/^src-gpui\/src\/frontend\/dialogs\/file_lock\.rs$/, ["file-lock-layout"]],
   [/^src-gpui\/src\/frontend\/dialogs\/run_task\.rs$|^crates\/argus-app\/src\/tasks[/.]/, ["run-task"]],
@@ -44,9 +57,9 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\/leaks\.rs$/, ["leak-alerts"]],
   [/^src-gpui\/src\/frontend\/star\.rs$/, ["star-reminder"]],
   [/^src-gpui\/src\/frontend\/(portable\.rs$|welcome(\.rs$|\/onboarding\.rs$))/, ["portable-notice"]],
-  [/^src-gpui\/src\/frontend\/(release_notes\.rs$|welcome\/update_reader\.rs$)/, ["update-reader"]],
+  [/^src-gpui\/src\/frontend\/(release_notes\.rs$|welcome\/update_reader\.rs$)|^crates\/argus-view-logic\/src\/update_notice\.rs$/, ["update-reader"]],
   [/^src-gpui\/src\/frontend\/(scrollbar|shift)\.rs$/, ["scale-scroll", "about-scroll"]],
-  [/^src-gpui\/src\/frontend\/reorder\.rs$/, ["device-order", "monitor-order", "column-drag"]],
+  [/^src-gpui\/src\/frontend\/(reorder|flip)\.rs$/, ["device-order", "monitor-order", "column-drag"]],
   [/^src-gpui\/src\/frontend\/(tips|icon_motion)\.rs$/, ["column-widths", "caption-buttons", "about-links"]],
   [/^src-gpui\/src\/frontend\/motion\.rs$|^src-gpui\/src\/window_motion/, ["window-motion", "vitals-visibility", "tray-reopen"]],
   [/^src-gpui\/src\/frontend\/(theme|appearance|assets)\.rs$/, ["localization", "backdrop-fallback", "caption-buttons"]],
@@ -54,10 +67,16 @@ export const STEP_RULES = [
   [/^src-gpui\/src\/frontend\.rs$|^src-gpui\/src\/frontend\/(layout|pages|widgets|inline|state)\.rs$/, ["localization", "status-rate", "nav-icons", "window-picker"]],
   [/^src-gpui\/src\/window_picker\.rs$/, ["window-picker"]],
   [/^src-gpui\/src\/(window_state|platform\/)/, ["window-maximized-restore", "window-restore"]],
-  [/^src-gpui\/src\/frontend\/backend\.rs$/, ["localization", "process-order-held", "nav-icons"]],
+  [/^src-gpui\/src\/frontend\/(backend|command_backend)\.rs$/, ["localization", "process-order-held", "nav-icons"]],
+  [/^crates\/argus-view-logic\/src\/model\/core_grid\.rs$/, ["cpu-cores"]],
+  [/^crates\/argus-view-logic\/src\/model\/process_tree\.rs$/, ["process-tree"]],
+  [/^crates\/argus-view-logic\/src\/model\/user_groups\.rs$/, ["process-users"]],
+  [/^crates\/argus-view-logic\/src\/model\/process_rows\.rs$/, ["process-groups", "process-facts", "process-counters", "power-columns"]],
+  [/^crates\/argus-view-logic\/src\/model\/sensor_layout\.rs$/, ["performance-menus", "cpu-cores"]],
+  [/^crates\/argus-view-logic\/src\/model\/timeline\.rs$/, ["performance-menus", "desk-live"]],
   // The rest of the interface's logic outside GPUI, as for a frontend file
   // no rule names.
-  [/^crates\/argus-view-logic\/src\/(model|prefs)[/.]/, ["localization"]],
+  [/^crates\/argus-view-logic\/src\/(model|prefs|catalog|regional)\.rs$|^src-gpui\/src\/(catalog|regional)\.rs$/, ["localization"]],
   [/^locales\//, ["localization"]],
   [/^vendor\/gpui-pre[\w-]*\/src\//, ["table-rows", "localization", "scale-scroll", "touch-input"]],
 ];
@@ -85,7 +104,7 @@ export function stepFilesFor(path) {
   if (own) return own[1] === "known-failures" ? [] : [own[1]];
   const named = STEP_RULES.filter(([pattern]) => pattern.test(path)).flatMap(([, names]) => names);
   if (named.length) return named;
-  return /^src-gpui\/src\/frontend[/.]/.test(path) ? ["localization"] : [];
+  return /^src-gpui\/src\/frontend[/.]|^crates\/argus-view-logic\/src\//.test(path) ? ["localization"] : [];
 }
 
 const isRust = (path) => /\.rs$|(^|\/)Cargo\.toml$|^Cargo\.lock$|(^|\/)build\.rs$/.test(path);
@@ -119,10 +138,14 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
   if (docsLint.length) add("docs lint", "pnpm", ["docs:lint"], [...docsLint, ...documents]);
   else add("docs lint", "pnpm", ["docs:lint", ...documents], documents);
   add("translations", "pnpm", ["i18n"], why((f) => /^locales\//.test(f) || f === "scripts/i18n.mjs" || f === "resources/locales.json"));
-  const scripts = why((f) => /^scripts\/.*\.(mjs|ts)$/.test(f) || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures)\//.test(f));
-  for (const file of scripts.filter((f) => /^scripts\/.*\.mjs$/.test(f))) add(`syntax ${file}`, "node", ["--check", file], [file]);
+  const scripts = why((f) => /^(scripts|tools\/window-probe\/(fixtures|scenarios))\/.*\.(mjs|ts)$/.test(f) || f === "scripts/module-cycles.json" || DOCS_LINT.test(f) || /^\.github\/workflows\//.test(f) || /^tools\/window-probe\/(steps|fixtures|scenarios)\//.test(f));
+  for (const file of scripts.filter((f) => /\.mjs$/.test(f))) add(`syntax ${file}`, "node", ["--check", file], [file]);
   add("script tests", "pnpm", ["test"], scripts);
   add("website", "pnpm", ["site:check"], why((f) => /^website\//.test(f)));
+
+  // A reference added between two modules can close a dependency cycle
+  // (scripts/module-cycles.mjs): read from the sources, in well under a second.
+  add("module cycles", "node", ["scripts/module-cycles.mjs"], why((f) => /\.rs$/.test(f) && CRATES.some((crate) => f.startsWith(`${crate}/src/`))));
 
   // Rust: format the changed packages, Clippy them with what depends on them,
   // test the changed ones. Vendored GPUI is checked through Argus.
@@ -139,15 +162,20 @@ export function plan(files, { dependents = {}, ui = true, stepNames = null } = {
   const own = [...changed].filter((name) => name !== "*").sort();
   const allRust = [...reasons.values()].flat();
   const ownFiles = files.filter((f) => isRust(f) && packageOf(f));
+  // What a change to a portable package could break off Windows: its own
+  // files, or the manifests that say what it depends on there.
+  const portable = everything ? allRust : PORTABLE_PACKAGES.flatMap((p) => reasons.get(p) ?? []);
   if (everything) {
     add("rustfmt", "cargo", ["fmt", "--all", "--check"], allRust);
     add("clippy", "cargo", ["clippy", "--locked", "--workspace", "--all-targets", ...RUST_TARGET, "--", "-D", "warnings"], allRust);
+    add("portable clippy", "cargo", PORTABLE_CLIPPY, portable);
     add("rust tests", "cargo", ["test", "--locked", "--workspace", ...RUST_TARGET], allRust, { env: TEST_ENV });
   } else if (own.length) {
     const formatted = [...new Set(ownFiles.map((f) => packageOf(f)))].sort();
     add("rustfmt", "cargo", ["fmt", "--check", ...formatted.flatMap((p) => ["-p", p])], ownFiles);
     const linted = [...new Set([...own, ...own.flatMap((p) => dependents[p] ?? [])])].sort();
     add("clippy", "cargo", ["clippy", "--locked", "--all-targets", ...linted.flatMap((p) => ["-p", p]), ...RUST_TARGET, "--", "-D", "warnings"], allRust);
+    add("portable clippy", "cargo", PORTABLE_CLIPPY, portable);
     add("rust tests", "cargo", ["test", "--locked", ...own.flatMap((p) => ["-p", p]), ...RUST_TARGET], allRust, { env: TEST_ENV });
   }
   const windowsVendor = why((f) => /^vendor\/gpui-pre-windows\/.*\.rs$/.test(f));

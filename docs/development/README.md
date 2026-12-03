@@ -28,7 +28,7 @@ rustup override set stable-x86_64-pc-windows-msvc
 | --- | --- |
 | `start.bat`、`start.bat dev` | 启动原生 GPUI 开发版，监听 Rust 与资源的变更 |
 | `start-website.bat` | 启动官网开发服务器，实时预览页面、组件、样式与开发版文档 |
-| `start.bat check` | 完整检查：文案、格式、生成代码、文档、脚本测试、Clippy 与 Rust 测试 |
+| `start.bat check` | 完整检查：文案、格式、文档、脚本测试、Clippy 与 Rust 测试 |
 | `pnpm verify [文件…]` | 只运行改动涉及的检查，见[按改动运行检查](#按改动运行检查) |
 | `pnpm docs:lint [文件…]` | 检查文档，见[文档规范](docs-style.md#检查工具) |
 | `start.bat build` | 构建原生程序 `target/release/argus.exe`，内含任务管理器辅助程序 |
@@ -47,7 +47,7 @@ rustup override set stable-x86_64-pc-windows-msvc
 
 - 文案：Biome 与译文检查。
 - 脚本：语法检查与脚本测试。
-- Rust：格式检查、Clippy 与测试。Clippy 连同依赖改动包的包一起检查；测试使用与 CI 相同的英文环境。
+- Rust：格式检查、Clippy 与测试。Clippy 连同依赖改动包的包一起检查；测试使用与 CI 相同的英文环境。`argus-core`、`argus-view-logic` 或 `argus-app` 有改动时，另以 macOS 目标运行 Clippy，见[工具链与发行配置](build.md#工具链与发行配置)。
 - 界面：受影响的界面步骤文件。
 - 文档：文档检查。
 
@@ -60,6 +60,15 @@ rustup override set stable-x86_64-pc-windows-msvc
 | `--plan` | 只列出要运行的检查，不运行 |
 
 路径与检查的对应关系在 `scripts/lib/verify.mjs` 中定义。
+
+## 模块依赖环
+
+`node scripts/module-cycles.mjs` 列出各 crate 顶层模块之间的依赖环，以及构成每个环的引用所在的文件与行。现存的环记录在 `scripts/module-cycles.json`，脚本测试据此检查，`pnpm verify` 在这些 crate 的源文件有改动时运行该脚本。检查的两种结果：
+
+- 有模块新进入依赖环时，检查失败并列出相关的引用。解开其中一个方向的引用，不更新基线。
+- 环减少后，运行 `node scripts/module-cycles.mjs --update` 更新基线。
+
+脚本从源码文本中读取 `crate::` 与 `super::` 路径，不含仅在测试中编译的代码。经 `use super::*` 引入后直接使用的名称不计入，结果是实际依赖的下限。
 
 ## 开发版
 

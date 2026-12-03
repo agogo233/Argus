@@ -2,6 +2,7 @@
 //! drive the pointer and keyboard through the normal dispatch path, and print
 //! what the interface laid out. Never reachable outside test mode.
 use super::*;
+mod memory;
 impl Desktop {
     /// Routes JSON test-control preference commands onto typed `FrontendAction`
     /// variants when they represent UI actions rather than saved preferences.
@@ -219,7 +220,7 @@ impl Desktop {
                     .ok()
                     .filter(|displays| !displays.is_empty());
             crate::shell::displays::set_test(displays);
-            self.sync_monitors(cx);
+            self.sync_monitors(Some(window), cx);
         }
         // The edge of the primary display the stand-in taskbars are on
         // ("bottom", "top", "left", "right"): a vertical one on the left or
@@ -909,8 +910,9 @@ impl Desktop {
             let (builds, micros, peak_bytes) = charts::raster_metrics();
             println!(
                 "{}",
-                json!({"event":"ui-chart-work","label":label,"rasterBuilds":builds,"rasterMicros":micros,"peakRasterBuildBytes":peak_bytes})
+                json!({"event":"ui-chart-work","label":label,"rasterBuilds":builds,"rasterMicros":micros,"peakRasterBuildBytes":peak_bytes,"memory":charts::memory_snapshot(cx)})
             );
+            self.inspect_memory(label, cx);
             let frames = window.frame_duration_snapshot();
             let controls = window.window_control_regions();
             let control_matches = |area| {

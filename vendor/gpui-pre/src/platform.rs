@@ -1348,6 +1348,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn supports_composition_overlay(&self) -> bool {
         false
     }
+
+    /// Whether a separately composited dim is still visible.
+    fn composition_overlay_visible(&self) -> bool {
+        false
+    }
     fn schedule_frame(&self) {}
     fn schedule_frame_after_vblanks(&self, _vblanks: u8) {
         self.schedule_frame();
@@ -1782,6 +1787,8 @@ pub enum AtlasKey {
     Glyph(RenderGlyphParams),
     Svg(RenderSvgParams),
     Image(RenderImageParams),
+    #[cfg(target_os = "windows")]
+    Coverage(RenderImageParams),
 }
 
 impl AtlasKey {
@@ -1799,6 +1806,8 @@ impl AtlasKey {
             }
             AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
             AtlasKey::Image(_) => AtlasTextureKind::Polychrome,
+            #[cfg(target_os = "windows")]
+            AtlasKey::Coverage(_) => AtlasTextureKind::Coverage,
         }
     }
 }
@@ -2042,6 +2051,8 @@ pub enum AtlasTextureKind {
     Monochrome = 0,
     Polychrome = 1,
     Subpixel = 2,
+    #[cfg(target_os = "windows")]
+    Coverage = 3,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
