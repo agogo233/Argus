@@ -26,6 +26,8 @@ mod settings;
 mod shell;
 mod subclass;
 mod tasks;
+mod tray_anchor;
+mod update_state;
 mod update_transport;
 mod updater;
 mod window_motion;
@@ -375,7 +377,28 @@ pub fn run() -> anyhow::Result<()> {
     output
 }
 
+/// Writes the settings changed on the interface thread and not yet saved
+/// (they are saved in the background), waiting for a save in progress.
+/// Every exit comes here: the quit handlers, the end of `run`, `exit_now`.
+pub(crate) fn flush_settings(host: &native_runtime::HostServices) {
+    // A failure is logged where the file is written.
+    let _ = host.settings().flush();
+}
+
+/// Leaves the process at once. `std::process::exit` skips the handlers of an
+/// ordinary quit, so what they write and stop is written and stopped here.
+pub(crate) fn exit_now(host: &Host) -> ! {
+    window_state::flush();
+    disk_reads::finish();
+    shutdown_all(host);
+    stop_network_session();
+    frontend::flush_preferences();
+    log::logger().flush();
+    std::process::exit(0)
+}
+
 pub fn shutdown_all(host: &native_runtime::HostServices) {
+    flush_settings(host);
     host.app().sampler.shutdown();
     shell::shutdown(host);
     instance::shutdown(host);

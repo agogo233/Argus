@@ -965,7 +965,9 @@ impl Render for ChartLayer {
                         plot.end = plot_end(&plot, &clock, now);
                         plot.start = plot.end - span;
                         plot.background_separate = true;
-                        plot.large_chart_layer = large_chart_layer;
+                        // The overview strip is shallow even on a 4K desktop. Apply the
+                        // grid's per-tile density threshold to its individual cards.
+                        plot.large_chart_layer = large_chart_layer || placement.overlay.is_some();
                         let background = plot.clone();
                         let mut element = div()
                             .size_full()
@@ -1952,7 +1954,7 @@ impl Desktop {
     ) {
         // The history page's curves glide on a tick of their own.
         self.schedule_history_glide(window, cx);
-        let active = matches!(self.nav.page.as_str(), "processes" | "performance")
+        let active = matches!(self.nav.page, Page::Processes | Page::Performance)
             && self.overlay.modal.is_none()
             && (self.options.fixture.is_none() || self.fixture_samples)
             && self.host.get_window("main").is_some_and(|w| {

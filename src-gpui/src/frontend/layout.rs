@@ -1,6 +1,7 @@
 //! Application layout uses the native component rhythm and theme roles.
 use super::units::ByteUnitExt as _;
 use super::*;
+use crate::updater::{UpdatePhase, UpdateStatus};
 use gpui_kit::base::ElementExt;
 use gpui_kit::base::motion::MotionStatus;
 use gpui_kit::component::ActiveTheme;
@@ -252,10 +253,9 @@ impl Desktop {
         let hover = p.hover;
         let press = p.press;
         let hover_strong = p.hover_strong;
-        let update_waiting = self
-            .data
-            .get("updates")
-            .is_some_and(|s| matches!(text(s, "state"), "ready" | "available"));
+        let update_waiting = self.held.updates.get().is_some_and(|status| {
+            matches!(status.state, UpdatePhase::Ready | UpdatePhase::Available)
+        });
         // The names fade in as the pane opens (`fade-in`, 167 ms linear).
         let fade_names = !cx.reduce_motion();
         let marker_width = theme::dimension("navigationIndicatorWidth");
@@ -304,12 +304,12 @@ impl Desktop {
                     cx,
                 )
             });
-        let entry = |index: usize, page: &'static str, glyph: &'static str| {
+        let entry = |index: usize, page: Page, glyph: &'static str| {
             let name = &names[index];
             let chosen = index == selected;
             let control = SharedString::from(format!("page-nav-{page}"));
             let title = tr!("shell.pageTitle", page = name.clone(), key = index + 1);
-            let has_dot = page == "settings" && update_waiting;
+            let has_dot = page == Page::Settings && update_waiting;
             let dot =
                 move || has_dot.then(|| div().absolute().size(px(6.)).rounded_full().bg(p.accent));
             gpui_kit::base::Tab::new(("page", index))
@@ -350,9 +350,9 @@ impl Desktop {
                     }
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.act(FrontendAction::Page(page.into()), window, cx);
+                    this.act(FrontendAction::Page(page), window, cx);
                 }))
-                .when(page == "history", |tab| {
+                .when(page == Page::History, |tab| {
                     tab.on_hover(cx.listener(|this, hovered: &bool, window, cx| {
                         if *hovered {
                             this.history_prefetch(window, cx);
@@ -494,7 +494,7 @@ impl Desktop {
                     PAGES
                         .iter()
                         .enumerate()
-                        .map(|(index, (page, glyph))| entry(index, page, glyph)),
+                        .map(|(index, (page, glyph))| entry(index, *page, glyph)),
                 )
                 .when_some(marker, |tabs, marker_x| {
                     tabs.child(
@@ -534,10 +534,10 @@ impl Desktop {
             ));
         for (index, (page, glyph)) in PAGES.iter().enumerate() {
             // Components, Settings and About sit apart at the end.
-            if *page == "components" {
+            if *page == Page::Components {
                 items = items.child(div().flex_1());
             }
-            items = items.child(entry(index, page, glyph));
+            items = items.child(entry(index, *page, glyph));
         }
         if let Some(marker_y) = marker {
             items = items.child(
@@ -954,38 +954,43 @@ impl Desktop {
         let row = div().flex().items_center().gap_2().flex_shrink_0();
         // The services and connections filters are in their columns' headers
         // (`NativeTable::header_filter`).
-        let row = match self.nav.page.as_str() {
-            "processes" => {
+        let row = match self.nav.page {
+            Page::Processes => {
                 // Icons only: the names are in the tooltips.
-                let views = [
-                    ("apps", "AppsIcon"),
-                    ("tree", "TreeIcon"),
-                    ("list", "ListIcon"),
-                ]
-                .into_iter()
-                .map(|(mode, glyph)| {
-                    (
-                        String::new(),
-                        Some(glyph),
-                        FrontendAction::View(mode.into()),
-                        self.process.view == mode,
-                    )
-                })
-                .collect();
+                let views = ProcessView::ALL
+                    .iter()
+                    .map(|&mode| {
+                        let glyph = match mode {
+                            ProcessView::Apps => "AppsIcon",
+                            ProcessView::Tree => "TreeIcon",
+                            ProcessView::List => "ListIcon",
+                        };
+                        (
+                            String::new(),
+                            Some(glyph),
+                            FrontendAction::View(mode),
+                            self.process.view == mode,
+                        )
+                    })
+                    .collect();
                 row.child(self.segments("process-view", views, cx))
                     .child(self.visibility_controls(cx))
                     .child(self.details_button(cx))
             }
-            "services" => row.child(self.service_actions(cx)),
-            "network" => {
+            Page::Services => row.child(self.service_actions(cx)),
+            Page::Network => {
                 // Every connection on its own, or gathered under its program.
-                let views = [("apps", "AppsIcon"), ("list", "ListIcon")]
-                    .into_iter()
-                    .map(|(mode, glyph)| {
+                let views = ConnectionView::ALL
+                    .iter()
+                    .map(|&mode| {
+                        let glyph = match mode {
+                            ConnectionView::Apps => "AppsIcon",
+                            ConnectionView::List => "ListIcon",
+                        };
                         (
                             String::new(),
                             Some(glyph),
-                            FrontendAction::ConnectionView(mode.into()),
+                            FrontendAction::ConnectionView(mode),
                             self.net_lists.connection_view == mode,
                         )
                     })
@@ -1115,10 +1120,7 @@ impl Desktop {
             .icon("LockIcon")
             .detail(label("shell.more.fileLockDetail")),
         ];
-        if matches!(
-            self.nav.page.as_str(),
-            "processes" | "services" | "startup" | "network"
-        ) {
+        if self.nav.page.is_list() {
             items.push(
                 MenuItem::new(
                     label("shell.more.exportCsv"),
@@ -1128,11 +1130,11 @@ impl Desktop {
                 .disabled(self.exportable_table(cx).is_none()),
             );
         }
-        if self.nav.page == "history" {
+        if self.nav.page == Page::History {
             items.push(MenuItem::separator());
             items.extend(self.history_more_items());
         }
-        if self.nav.page == "services" {
+        if self.nav.page == Page::Services {
             items.push(
                 MenuItem::new(
                     label("services.control.openConsoleTitle"),
@@ -1142,7 +1144,7 @@ impl Desktop {
             );
         }
         // On the history page the chart's keys and gestures come open.
-        let open = if self.nav.page == "history" {
+        let open = if self.nav.page == Page::History {
             json!({ "open": { "history": true, "historyMouse": true } })
         } else {
             json!({})
@@ -1164,7 +1166,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(filter) = tables::column_filter(&self.nav.page, column) else {
+        let Some(filter) = tables::column_filter(self.nav.page, column) else {
             return;
         };
         let items = self.filter_menu(filter);
@@ -1200,25 +1202,29 @@ impl Desktop {
         self.anchor_menu(anchor);
     }
     pub(in crate::frontend) fn has_search(&self) -> bool {
-        matches!(
-            self.nav.page.as_str(),
-            "processes" | "services" | "startup" | "network"
-        )
+        self.nav.page.is_list()
     }
     /// Pages with controls of their own in the page bar (`.page-controls`).
     fn has_controls(&self) -> bool {
         matches!(
-            self.nav.page.as_str(),
-            "processes" | "services" | "network" | "history"
+            self.nav.page,
+            Page::Processes | Page::Services | Page::Network | Page::History
         )
     }
     /// The update state the toolbar's update button shows, if it shows one.
-    fn update_button(&self) -> Option<&Value> {
-        self.data
-            .get("updates")
-            .filter(|s| matches!(text(s, "state"), "ready" | "available" | "downloading"))
-            .filter(|s| {
-                self.prefs.get::<String>("updateDismissed", String::new()) != text(s, "version")
+    fn update_button(&self) -> Option<&UpdateStatus> {
+        self.held
+            .updates
+            .get()
+            .filter(|status| {
+                matches!(
+                    status.state,
+                    UpdatePhase::Ready | UpdatePhase::Available | UpdatePhase::Downloading
+                )
+            })
+            .filter(|status| {
+                self.prefs.get::<String>("updateDismissed", String::new())
+                    != status.version.as_deref().unwrap_or_default()
             })
     }
     /// The narrowest the search box gets: its placeholder and the room around
@@ -1261,7 +1267,7 @@ impl Desktop {
             self.nav.nav_top,
             argus_core::i18n::locale() as u8,
             // The history page's live button names what a click does.
-            self.nav.page == "history" && self.history_follows()
+            self.nav.page == Page::History && self.history_follows()
         );
         let regions = *self.nav.bar_regions.borrow();
         // The bar's room: the window, less the side navigation beside it.
@@ -1363,13 +1369,14 @@ impl Desktop {
     }
     /// What can be done to the selected service, after the services filter.
     fn service_actions(&self, cx: &Context<Self>) -> Div {
-        let services = self.data.get("services").map(values).unwrap_or_default();
-        let selected = self
-            .process
-            .selected
-            .get("services")
-            .and_then(|name| services.iter().find(|s| text(s, "name") == name));
-        let pending = selected.is_none_or(|s| text(s, "state").ends_with("Pending"));
+        let services = self.net_lists.services.as_ref();
+        let selected = self.process.selected.get(&Page::Services).and_then(|name| {
+            services?
+                .iter()
+                .find(|service| service.name == *name)
+                .map(|service| &**service)
+        });
+        let pending = selected.is_none_or(|s| s.state.ends_with("Pending"));
         let mut row = div().flex().items_center().gap_2();
         for (id, glyph, action, action_key, title, disabled) in [
             (
@@ -1378,7 +1385,7 @@ impl Desktop {
                 argus_core::services::ServiceAction::Start,
                 "start",
                 "common.start",
-                pending || selected.is_some_and(|s| text(s, "state") == "running"),
+                pending || selected.is_some_and(|s| s.state == "running"),
             ),
             (
                 "svc-stop",
@@ -1386,7 +1393,7 @@ impl Desktop {
                 argus_core::services::ServiceAction::Stop,
                 "stop",
                 "common.stop",
-                pending || !selected.is_some_and(|s| boolean(s, "canStop")),
+                pending || !selected.is_some_and(|s| s.can_stop),
             ),
             (
                 "svc-restart",
@@ -1394,15 +1401,11 @@ impl Desktop {
                 argus_core::services::ServiceAction::Restart,
                 "restart",
                 "common.restart",
-                pending || !selected.is_some_and(|s| boolean(s, "canStop")),
+                pending || !selected.is_some_and(|s| s.can_stop),
             ),
         ] {
-            let name = selected
-                .map(|s| text(s, "name").to_owned())
-                .unwrap_or_default();
-            let display = selected
-                .map(|s| text(s, "displayName").to_owned())
-                .unwrap_or_default();
+            let name = selected.map(|s| s.name.clone()).unwrap_or_default();
+            let display = selected.map(|s| s.display_name.clone()).unwrap_or_default();
             let tip = label(title);
             row = row.child(
                 self.tool_button(
@@ -1474,7 +1477,7 @@ impl Desktop {
                     .child(div().text_color(p.muted).child(value)),
             );
         }
-        let privilege = if boolean(&self.data["info"], "elevated") {
+        let privilege = if self.held.info.elevated {
             "admin"
         } else if self.privileged() {
             "service"
@@ -1616,39 +1619,44 @@ impl Desktop {
     /// The version badge while an update waits: the download's progress
     /// fills it; ready to install, or a newer portable build out, it wears the
     /// accent. It opens the update; a right click offers to skip the version.
-    fn update_badge(&self, updates: &Value, cx: &mut Context<Self>) -> AnyElement {
+    fn update_badge(&self, updates: &UpdateStatus, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
-        let state = text(updates, "state");
-        let version = text(updates, "version").to_owned();
-        let total = number(updates, "total");
-        let progress = if total > 0. {
-            (number(updates, "received") / total).clamp(0., 1.)
-        } else {
-            0.
-        };
-        let (title, hint) = match state {
-            "downloading" => (
-                if total > 0. {
-                    tr!(
+        let version = updates.version.clone().unwrap_or_default();
+        // The share received, once the installer's size is known.
+        let progress = updates
+            .total
+            .filter(|total| *total > 0)
+            .map(|total| (updates.received as f64 / total as f64).clamp(0., 1.));
+        let (title, hint) = match updates.state {
+            UpdatePhase::Downloading => (
+                match progress {
+                    Some(progress) => tr!(
                         "settings.update.status.downloadingPercent",
                         version = version,
                         percent = (progress * 100.).floor() as u64
-                    )
-                } else {
-                    tr!("settings.update.status.downloading", version = version)
+                    ),
+                    None => tr!("settings.update.status.downloading", version = version),
                 },
                 tr!("updates.button.downloadingTitle", version = version),
             ),
-            "available" => (
+            UpdatePhase::Available => (
                 tr!("updates.badge.available", version = version),
                 tr!("updates.button.availableTitle", version = version),
             ),
-            _ => (
+            // Of the rest, only a ready update has a button (`update_button`).
+            UpdatePhase::Ready
+            | UpdatePhase::Disabled
+            | UpdatePhase::Idle
+            | UpdatePhase::Checking
+            | UpdatePhase::UpToDate
+            | UpdatePhase::Installing
+            | UpdatePhase::Error => (
                 tr!("updates.badge.ready", version = version),
                 tr!("updates.button.title", version = version),
             ),
         };
-        let filled = state != "downloading";
+        let progress = progress.unwrap_or(0.);
+        let filled = updates.state != UpdatePhase::Downloading;
         let color = if filled { p.on_accent } else { p.ink };
         Button::new("update-status")
             .relative()

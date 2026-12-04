@@ -4,13 +4,15 @@
 
 ## 启动与运行时
 
-`src-gpui/src/lib.rs` 负责应用启动：先处理安装、任务启动、服务和任务管理器辅助模式，再加载设置、诊断日志、单实例通信、采样器与 GPUI 窗口；退出或更新重启前通过 `shutdown_all` 依次关闭采样器、外壳线程与单实例通信。
+`src-gpui/src/lib.rs` 负责应用启动：先处理安装、任务启动、服务和任务管理器辅助模式，再加载设置、诊断日志、单实例通信、采样器与 GPUI 窗口；退出或更新重启前通过 `shutdown_all` 依次关闭采样器、外壳线程与单实例通信。更新安装程序启动后，`exit_now` 做完与正常退出相同的收尾（写入窗口位置与界面偏好、结束磁盘读取标记、调用 `shutdown_all`），再立即结束进程。
 
 `admin.rs` 在创建窗口前处理管理员启动和权限交接。设置页立即应用切换，引导在结束时应用，详见[管理员启动](administrator-startup.md)。安装和卸载前，`argus.exe --argus-close-copies` 结束管理员启动和任务管理器替换目录中的界面副本，释放单实例锁和待替换的文件。
 
-`native_runtime.rs` 提供静态类型的 `HostServices`（`Host`）、合并的 `HostEvent` 队列及主线程调度，不使用动态服务定位器。`app_command.rs` 定义强类型的 `AppCommand`、`AppReply` 与 `HostActionError`，在 `cx.background_executor` 上直接调度后台命令，密码凭据以 `SecretString` 按值传递。`AppReply::OptionalText` 将可选文本缓存为字符串或 JSON `null`，供系统调试器查询等轮询命令去重复用。
+`native_runtime.rs` 提供静态类型的 `HostServices`（`Host`）、合并的 `HostEvent` 队列及主线程调度，不使用动态服务定位器。`Host` 持有的状态定义在不引用它的模块中：快捷键的规则与状态机在 `hotkey.rs`，更新的状态在 `update_state.rs`，托盘锚点的几何在 `tray_anchor.rs`。
 
-`commands.rs` 与 `commands/`（`history`、`process`、`services`、`settings`、`updates`）通过端口适配器连接应用层用例。`errors.rs` 在宿主与界面边界将各类结构化错误译为界面文案，`autostart.rs` 管理登录启动项。平台职责见 [GPUI 开发](../development/gpui.md#平台边界)。
+`app_command.rs` 定义强类型的 `AppCommand`、`AppReply` 与 `HostActionError`，`commands/dispatch.rs` 的 `execute` 把每条命令交给对应的用例。后台命令在 `cx.background_executor` 上直接调度，密码凭据以 `SecretString` 按值传递。`AppReply::OptionalText` 将可选文本缓存为字符串或 JSON `null`，供系统调试器查询等轮询命令去重复用。
+
+`commands.rs` 与 `commands/`（`dispatch`、`history`、`process`、`services`、`settings`、`updates`）通过端口适配器连接应用层用例。`errors.rs` 在宿主与界面边界将各类结构化错误译为界面文案，`autostart.rs` 管理登录启动项。平台职责见 [GPUI 开发](../development/gpui.md#平台边界)。
 
 `crates/argus-app` 作为不依赖界面的应用层，通过 `ports.rs` 定义 `PrivilegeRouter`、`ShellPort`、`GraphicsPort` 与 `DialogPromptPort` 端口。`commands.rs` 返回 `AppActionError`，设置模块拆分为 `settings/{store,monitors,graphics}.rs`，界面偏好由 `preferences.rs` 的 `FilePreferenceStore` 持久化。
 
@@ -30,7 +32,7 @@
 
 ## 窗口与快捷键
 
-平台宿主管理窗口、托盘和全局快捷键。
+平台宿主管理窗口、托盘和全局快捷键。快捷键在主窗口上的注册与 `WM_HOTKEY` 的处理在 `shell/hotkey.rs`，经 `hotkey.rs` 的 `Registrar` 接入状态机。
 
 ### 显示与隐藏的判断
 
@@ -123,7 +125,7 @@ GPUI 上下文正在更新时，窗口将显示器变更通知合并并延后处
 
 ### 定位与淡入
 
-宿主以 `Shell_NotifyIconGetRect` 和所在显示器的工作区计算锚点（`shell/tray_anchor.rs`）。弹出窗口按以下顺序显示：
+宿主以 `Shell_NotifyIconGetRect` 和所在显示器的工作区计算锚点（`tray_anchor.rs`）。弹出窗口按以下顺序显示：
 
 1. 以上次的高度完全透明显示，并完成布局。
 2. 高度不同时，按内容高度与客户区（不含不可见边框）重新定位到托盘图标旁、离任务栏 12 px 处。
@@ -156,6 +158,8 @@ Shell 报告 `NIN_POPUPOPEN` 后，主窗口的原生计时器（`SetTimer`）�
 ### 读数的绘制
 
 界面只绘制读数，绘制在 `frontend/monitors/desk.rs`：面板的列表、曲线与仪表样式和横条共用同一套分组与数值排版，组件页的样式预览调用同一函数。曲线取主窗口的时间线，磁盘与网络的两项速率按同一刻度归一化。
+
+读数的偏高与严重等级按设置中的阈值判定（`argus-view-logic` 的 `heat`）。`monitor_projection::gauges` 给出每项读数的数值与即时等级，`frontend/monitors.rs` 的 `Heat` 再按持续时间逐次采样结算，桌面监控与任务栏监控共用结算结果。托盘图标的 CPU 等级由宿主在 `shell::set_tray_reading` 中另行结算，阈值在创建托盘与修改阈值时同步过去。
 
 `frontend/monitors.rs` 以视觉等价判定与有界字宽缓存过滤亚像素浮点抖动，避免逐拍重复完整布局和无样式变更的 `SWP_FRAMECHANGED` 调用。关闭监控或显示器变更时，一并清理子类化钩子、预览图集纹理与空闲堆页。
 
@@ -284,9 +288,25 @@ Explorer 重启后，监控经 `TaskbarCreated` 或任务栏窗口失效重新�
 
 `crates/argus-app/src/settings.rs` 与 `settings/{store,monitors,graphics}.rs` 管理 `settings.json`。其中仅保存与默认值不同的设置，桌面监控、任务栏监控与历史记录内容等分组内同样只保存改动过的项。未保存的设置按读取它的版本的默认值处理，调整默认值时无需迁移。
 
-保存时先把文件写入磁盘，成功后才让读取方看到新值；写入失败时设置保持原值。读取设置不等待正在进行的保存，窗口过程与界面线程因此不受刷盘耗时影响。
+界面线程不写入、刷盘或替换 `settings.json`。在后台执行的设置命令（托盘、监控、历史记录等）经 `SettingsStore::update` 保存：先把文件写入磁盘，成功后才让读取方看到新值；写入失败时设置保持原值。
+
+主题、界面语言与快捷键的命令在界面线程执行，经 `SettingsStore::change` 立即改动内存中的设置并生效，再由后台执行器经 `SettingsStore::save` 写入文件。每次写入取当时内存中的全部设置，保存之间排队进行，因此无论各次保存以何种顺序开始，文件最终都是最新的设置；`update` 从较早的副本写入时，把副本之后在内存中做的改动重新施加到结果上，不会撤销它们。
+
+- 主题与语言的命令立即回复。保存失败时仍以原来的提示告知，改动在本次运行中保持生效，由下一次保存写入。
+- 快捷键先注册新组合，保存完成后才回复：成功时注销旧组合；失败时注销新组合、恢复内存中的设置，设置页显示保存失败。
+
+退出前（应用的退出处理、`run` 返回后、更新安装前的 `exit_now`）经 `SettingsStore::flush` 等待正在进行的保存，并写入尚未保存的改动。读取设置不等待正在进行的保存，窗口过程与界面线程因此不受刷盘耗时影响。
 
 v0.5.0 及更早版本写下的完整文件在下次保存时精简；新版本首次启动、记录已处理的版本（`seenVersion`）时即保存一次。
+
+### 设置命令的先后
+
+设置命令都以完整的设置回复，界面把回复保存在同一个缓存键（`Answer::Settings`）下。前一条设置命令尚未回复时，`src-gpui/src/frontend/backend/admission.rs` 决定后一条如何处理，用户的改动不会被丢弃：
+
+- 在界面线程执行的命令（主题、语言、快捷键）立即执行。它们的回复在界面线程上读取设置，不会比仍在途中的回复更旧。
+- 其他设置命令（开关、托盘、监控、进程规则、历史记录等）排队，等在途的设置命令回复后按发出的顺序依次执行。它们的回复在后台线程读取设置，若两条同时在途，先读取的可能后到，界面会显示另一条改动之前的设置。
+
+其他缓存键的请求是页面的读取，在同一缓存键的前一条完成前直接丢弃，在途的回复即为所求。
 
 ### 界面偏好
 

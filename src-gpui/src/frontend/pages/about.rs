@@ -77,7 +77,7 @@ impl Desktop {
             self.nav.about_epoch = Some(epoch);
             self.request(
                 crate::app_command::AppCommand::PrivilegedServiceStatus,
-                Some("privilege"),
+                Some(Answer::Privilege),
                 crate::app_command::RequestMeta::default(),
                 window,
                 cx,
@@ -127,7 +127,7 @@ impl Desktop {
     fn about_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.nav.palette;
         let manifest = argus_app::config::manifest();
-        let privilege = self.data.get("privilege").cloned().unwrap_or(Value::Null);
+        let connected = self.held.privilege.get().is_some_and(service_connected);
         let group = text(&manifest["community"], "group").to_owned();
         let channel = text(&manifest["community"], "channel").to_owned();
         let line = |text: String| {
@@ -192,9 +192,9 @@ impl Desktop {
                             .text_size(theme::font(13.))
                             .child(label("settings.about.tagline")),
                     )
-                    .child(line(label(if boolean(&self.data["info"], "elevated") {
+                    .child(line(label(if self.held.info.elevated {
                         "settings.about.admin"
-                    } else if service_connected(&privilege) {
+                    } else if connected {
                         "settings.about.service"
                     } else {
                         "settings.about.standard"
@@ -252,7 +252,7 @@ impl Desktop {
                     let summary = this.diagnostic_summary(window, cx);
                     if this.options.fixture.is_some() {
                         // Fixture input must not overwrite the user's clipboard.
-                        this.data.insert("diagnosticCopy".into(), json!(summary));
+                        this.trace.diagnostic_copy = Some(summary);
                     } else {
                         cx.write_to_clipboard(ClipboardItem::new_string(summary));
                     }

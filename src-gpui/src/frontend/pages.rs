@@ -17,12 +17,12 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.nav.page != "history" {
+        if self.nav.page != Page::History {
             self.perf.history.release_detached();
             self.perf.history_parked.release_detached();
         }
-        match self.nav.page.as_str() {
-            "processes" => {
+        match self.nav.page {
+            Page::Processes => {
                 if self.snapshot.is_none() {
                     return div()
                         .flex_1()
@@ -169,15 +169,15 @@ impl Desktop {
                     )
                     .into_any_element()
             }
-            "performance" => self.performance_view(window, cx),
-            "history" => self.history_view(window, cx),
-            "components" => self.components_view(window, cx),
-            "settings" => self.settings_view(window, cx),
-            "about" => self.about_view(window, cx),
-            "services" | "startup" | "network" => {
+            Page::Performance => self.performance_view(window, cx),
+            Page::History => self.history_view(window, cx),
+            Page::Components => self.components_view(window, cx),
+            Page::Settings => self.settings_view(window, cx),
+            Page::About => self.about_view(window, cx),
+            Page::Services | Page::Startup | Page::Network => {
                 let table = self.table_view(window, cx);
-                let footer = match self.nav.page.as_str() {
-                    "services" => {
+                let footer = match self.nav.page {
+                    Page::Services => {
                         let items = self
                             .net_lists
                             .services
@@ -190,7 +190,7 @@ impl Desktop {
                             label("services.manageHint"),
                         ))
                     }
-                    "startup" => {
+                    Page::Startup => {
                         let items = self
                             .net_lists
                             .startup
@@ -203,7 +203,7 @@ impl Desktop {
                             label("startup.note"),
                         ))
                     }
-                    "network" => {
+                    Page::Network => {
                         let items = self
                             .net_lists
                             .connections
@@ -265,7 +265,6 @@ impl Desktop {
                     })
                     .into_any_element()
             }
-            _ => div().into_any_element(),
         }
     }
     /// A column filter of the page's list as its header menu offers it: each
@@ -300,7 +299,7 @@ impl Desktop {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.nav.page == "history" {
+        if self.nav.page == Page::History {
             return self.history_controls(cx);
         }
         div().into_any_element()
@@ -317,7 +316,7 @@ impl Desktop {
                     .as_u64()
                     .unwrap_or(0) as u32,
             },
-            Some("settings"),
+            Some(Answer::Settings),
             crate::app_command::RequestMeta::default(),
             window,
             cx,
@@ -328,12 +327,11 @@ impl Desktop {
 
     pub(in crate::frontend) fn set_history_page_and_load(
         &mut self,
-        next: &str,
+        next: history::Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let next = if next == "watch" { "watch" } else { "system" };
-        if self.set_history_page(next) && self.nav.page == "history" {
+        if self.set_history_page(next) && self.nav.page == Page::History {
             self.load_history(window, cx);
         }
         cx.notify();
@@ -353,16 +351,10 @@ impl Desktop {
         }) {
             return;
         }
-        let generation = self
-            .data
-            .get("watchGeneration")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            + 1;
-        self.data
-            .insert("watchGeneration".into(), json!(generation));
+        let generation = self.perf.watch_generation.unwrap_or(0) + 1;
+        self.perf.watch_generation = Some(generation);
         if self.options.fixture.is_some() {
-            self.data.insert("watchLastAction".into(), value.clone());
+            self.trace.watch_action = Some(value.clone());
         }
         if let Ok(action) = serde_json::from_value::<argus_core::watch::WatchAction>(value) {
             self.request(
@@ -384,12 +376,12 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.act(FrontendAction::Page("services".into()), window, cx);
+        self.act(FrontendAction::Page(Page::Services), window, cx);
         // Like showService: a remembered search or filter must not
         // hide the service being shown.
         self.clear_search(window, cx);
         self.set_filter("services", "all", cx);
-        self.process.selected.insert("services".into(), name.into());
+        self.process.selected.insert(Page::Services, name.into());
     }
 
     pub(in crate::frontend) fn clear_search(
@@ -433,7 +425,7 @@ impl Desktop {
         });
         if let Some(process) = found {
             self.act(FrontendAction::CloseOverlay, window, cx);
-            self.act(FrontendAction::Page("processes".into()), window, cx);
+            self.act(FrontendAction::Page(Page::Processes), window, cx);
             self.reveal(&process, window, cx);
         } else {
             self.notify_toast(
@@ -450,25 +442,25 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut rules = values(&self.data["settings"]["rules"]).to_vec();
+        let mut rules = self.held.settings.rules.clone();
+        // A rule's id is a text: anything else names none of them.
+        let id = id.as_str();
         if delete {
-            rules.retain(|r| r["id"] != id);
+            rules.retain(|rule| Some(rule.id.as_str()) != id);
         } else {
             for rule in &mut rules {
-                if rule["id"] == id {
-                    rule["enabled"] = json!(!boolean(rule, "enabled"));
+                if Some(rule.id.as_str()) == id {
+                    rule.enabled = !rule.enabled;
                 }
             }
         }
-        if let Ok(rules) = serde_json::from_value(Value::Array(rules)) {
-            self.request(
-                crate::app_command::AppCommand::SetRules { rules },
-                Some("settings"),
-                crate::app_command::RequestMeta::default(),
-                window,
-                cx,
-            );
-        }
+        self.request(
+            crate::app_command::AppCommand::SetRules { rules },
+            Some(Answer::Settings),
+            crate::app_command::RequestMeta::default(),
+            window,
+            cx,
+        );
     }
 
     pub(in crate::frontend) fn open_details_key(
@@ -509,8 +501,8 @@ impl Desktop {
         if let Some(index) = settings::SECTIONS.iter().position(|s| *s == section) {
             self.nav.settings_rail.open_at(index);
         }
-        if self.nav.page != "settings" {
-            self.act(FrontendAction::Page("settings".into()), window, cx);
+        if self.nav.page != Page::Settings {
+            self.act(FrontendAction::Page(Page::Settings), window, cx);
         }
     }
 
@@ -536,7 +528,7 @@ impl Desktop {
             tables::HOLD_ORDER => {
                 self.prefs.set(key, value.as_bool().unwrap_or(true));
                 // Turned off under the pointer: the rows re-sort at once.
-                if self.nav.page == "processes" {
+                if self.nav.page == Page::Processes {
                     self.rebuild_rows(self.holds_order(), cx);
                 }
                 cx.notify();
@@ -642,9 +634,12 @@ impl Desktop {
                 window.refresh();
                 return;
             }
-            "diskPage" => self.perf.disk_page = value.as_str().unwrap_or("overview").into(),
+            "diskPage" => {
+                self.perf.disk_page = DevicePage::saved(value.as_str().unwrap_or_default());
+            }
             "historyPage" => {
-                self.set_history_page_and_load(value.as_str().unwrap_or("system"), window, cx);
+                let page = history::Source::named(value.as_str().unwrap_or_default());
+                self.set_history_page_and_load(page, window, cx);
                 return;
             }
             DISK_RAW_HEX => self.perf.disk_raw_hex = value.as_bool().unwrap_or(false),
@@ -662,20 +657,30 @@ impl Desktop {
                 }
             }
             "updateCheck" | "updateChannel" | "updateRoute" | "updateProxy" => {
-                let mut settings = self.data["settings"].clone();
-                settings[key] = value;
-                if let (Ok(channel), Ok(route)) = (
-                    serde_json::from_value(settings["updateChannel"].clone()),
-                    serde_json::from_value(settings["updateRoute"].clone()),
-                ) {
+                // The update settings are saved together: those held, with
+                // the one named changed.
+                let settings = &self.held.settings;
+                let mut check = settings.update_check;
+                let mut channel = Some(settings.update_channel);
+                let mut route = Some(settings.update_route);
+                let mut proxy = settings.update_proxy.clone();
+                match key {
+                    "updateCheck" => check = value.as_bool().unwrap_or(false),
+                    "updateChannel" => channel = serde_json::from_value(value).ok(),
+                    "updateRoute" => route = serde_json::from_value(value).ok(),
+                    // "updateProxy", the last of the four.
+                    _ => proxy = value.as_str().unwrap_or_default().to_owned(),
+                }
+                // A channel or a route that is none saves nothing.
+                if let (Some(channel), Some(route)) = (channel, route) {
                     self.request(
                         crate::app_command::AppCommand::SetUpdateSettings {
-                            check: boolean(&settings, "updateCheck"),
+                            check,
                             channel,
                             route,
-                            proxy: text(&settings, "updateProxy").to_owned(),
+                            proxy,
                         },
-                        Some("settings"),
+                        Some(Answer::Settings),
                         crate::app_command::RequestMeta::default(),
                         window,
                         cx,
@@ -702,10 +707,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if self
-            .visibility_rules("processes")
+            .visibility_rules(Page::Processes)
             .is_some_and(|rules| rules.hides_process(process))
         {
-            self.prefs.set(visibility::preference("processes"), false);
+            self.prefs
+                .set(visibility::preference(Page::Processes), false);
         }
         self.process.query.clear();
         self.process
@@ -717,9 +723,9 @@ impl Desktop {
         }
         let app = self.app_row_key(process);
         let identity = model::identity(process);
-        if self.process.view == "apps" {
+        if self.process.view == ProcessView::Apps {
             self.process.expanded.insert(app);
-        } else if self.process.view == "tree"
+        } else if self.process.view == ProcessView::Tree
             && let Some(snapshot) = self.snapshot.as_ref()
         {
             let mut child = process;

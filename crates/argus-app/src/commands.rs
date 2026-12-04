@@ -28,7 +28,7 @@ use argus_core::services::{ServiceAction, ServiceCatalog, ServiceInfo, StartType
 #[cfg(windows)]
 use argus_core::startup;
 use argus_core::startup::StartupItem;
-use argus_core::{ProcessBirthMs, tr};
+use argus_core::{ProcessBirthMs, os_message, tr};
 
 use crate::config::{BuildKind, manifest};
 use crate::explorer::{self, RestartError};
@@ -38,7 +38,7 @@ use crate::ports::{
 use crate::sampler::{ClearHistoryError, Control, Sampler, StorageController};
 use crate::settings::{
     BACKGROUND_INTERVALS, DesktopMonitorPatch, GraphicsAdapter, HistoryOptionsPatch, Language,
-    SettingsStore, TaskbarMonitorPatch, Theme, TrayIcon, TrayMenu,
+    SettingsStore, TaskbarMonitorPatch, Theme, ThresholdsPatch, TrayIcon, TrayMenu, Unsaved,
 };
 use crate::tasks::TaskError;
 
@@ -53,6 +53,9 @@ pub enum AppActionError {
     AccessDeniedPrivileged,
     Task(TaskError),
     Restart(RestartError),
+    /// The privileged service could not be asked: why, in the words the host
+    /// has for it.
+    Routing(String),
     Message(String),
 }
 
@@ -88,21 +91,25 @@ impl AppActionError {
             Self::AccessDeniedPrivileged => "access denied with administrator rights".into(),
             Self::Task(error) => format!("task error {:?} ({})", error.kind, error.code).into(),
             Self::Restart(_) => "explorer restart error".into(),
-            Self::Message(message) => argus_core::diagnostics::failure(message),
+            Self::Routing(message) | Self::Message(message) => {
+                argus_core::diagnostics::failure(message)
+            }
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// What the application is, which the host knows of itself. The strings are
+/// owned: a test's fixture names a version and a system of its own.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     /// The release version, for comparisons.
-    pub version: &'static str,
+    pub version: String,
     /// The version shown: a build that is not of a release adds its commit
     /// (`build-support/build-version.rs`).
-    pub build: &'static str,
+    pub build: String,
     pub build_kind: BuildKind,
-    pub windows: Option<&'static str>,
+    pub windows: Option<String>,
     pub elevated: bool,
     /// Relaunched by the installer of an update.
     pub updated: bool,
@@ -127,8 +134,8 @@ pub struct ServiceDeletion {
 
 /// What the history keeps, and where: the settings show the folder and
 /// whether it is the default one.
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct HistoryUsageView {
     #[serde(flatten)]
     pub usage: HistoryUsage,
@@ -248,8 +255,7 @@ pub fn settle<T>(
         }
         PrivilegedRoute::Replied(reply) => match *reply {
             PrivilegedReply::Error(e) => Err(AppActionError::from(e)),
-            reply => replied(reply)
-                .ok_or_else(|| AppActionError::Action(ActionError::Os(tr!("host.serviceReply")))),
+            reply => replied(reply).ok_or(AppActionError::Action(ActionError::UnexpectedReply)),
         },
     }
 }
@@ -296,23 +302,15 @@ pub fn privileged<T>(
     local: impl FnOnce() -> Result<T, ActionError>,
 ) -> Result<T, AppActionError> {
     let name = operation_name(&operation);
-    let service = matches!(
-        operation,
-        PrivilegedOperation::ControlService { .. }
-            | PrivilegedOperation::DeleteService { .. }
-            | PrivilegedOperation::ServiceStartType { .. }
-            | PrivilegedOperation::ServiceStartTypeRegistry { .. }
-    );
+    let guards = guards_itself(&operation);
     if elevated {
         return action_result(
             name,
             "local elevated",
-            guarded(service, local().map_err(AppActionError::from)),
+            guarded(guards, local().map_err(AppActionError::from)),
         );
     }
-    let routed = router
-        .route(&operation)
-        .map_err(|e| AppActionError::Action(ActionError::Os(e)));
+    let routed = router.route(&operation).map_err(AppActionError::Routing);
     let routed = action_result(name, "service routing", routed)?;
     let (source, with_rights) = match &routed {
         PrivilegedRoute::Absent => ("local fallback (no service)", false),
@@ -320,7 +318,28 @@ pub fn privileged<T>(
         PrivilegedRoute::Replied(_) => ("privileged service", true),
     };
     let result = settle(routed, replied, local);
-    action_result(name, source, guarded(service && with_rights, result))
+    action_result(name, source, guarded(guards && with_rights, result))
+}
+
+/// Whether a denial of `operation` with administrator rights (elevated, or
+/// through the service) means the target guards itself
+/// ([`AppActionError::AccessDeniedPrivileged`]): processes and services,
+/// which have texts that say so instead of suggesting rights already held.
+/// Closing a connection keeps the general denial.
+fn guards_itself(operation: &PrivilegedOperation) -> bool {
+    match operation {
+        PrivilegedOperation::Terminate { .. }
+        | PrivilegedOperation::Priority { .. }
+        | PrivilegedOperation::Efficiency { .. }
+        | PrivilegedOperation::IoPriority { .. }
+        | PrivilegedOperation::MemoryPriority { .. }
+        | PrivilegedOperation::Suspend { .. }
+        | PrivilegedOperation::ControlService { .. }
+        | PrivilegedOperation::ServiceStartType { .. }
+        | PrivilegedOperation::DeleteService { .. }
+        | PrivilegedOperation::ServiceStartTypeRegistry { .. } => true,
+        PrivilegedOperation::CloseConnection { .. } => false,
+    }
 }
 
 /// What an action answers where nothing carries it out: never a success,
@@ -666,46 +685,46 @@ pub fn reveal_in_explorer(shell: &dyn ShellPort, path: String) -> Result<(), Str
     shell.reveal_in_explorer(&path)
 }
 
+/// Switches the language at once; the change is left to save
+/// (`SettingsStore::save`) off the interface thread.
 pub fn set_language(
     store: &SettingsStore,
     shell: &dyn ShellPort,
     language: Language,
     apply_catalog: impl FnOnce(Locale),
-) -> Result<(), String> {
-    store
-        .update(|s| s.language = language)
-        .map_err(|e| e.to_string())?;
+) -> Unsaved {
+    let unsaved = store.change(move |s| s.language = language);
     apply_catalog(language.resolve());
     shell.apply_language();
-    Ok(())
+    unsaved
 }
 
-pub fn set_theme(store: &SettingsStore, shell: &dyn ShellPort, theme: Theme) -> Result<(), String> {
-    store
-        .update(|s| s.theme = theme)
-        .map_err(|e| e.to_string())?;
+/// Switches the theme at once; the change is left to save
+/// (`SettingsStore::save`) off the interface thread.
+pub fn set_theme(store: &SettingsStore, shell: &dyn ShellPort, theme: Theme) -> Unsaved {
+    let unsaved = store.change(move |s| s.theme = theme);
     shell.apply_theme(theme);
-    Ok(())
+    unsaved
 }
 
 pub fn complete_onboarding(store: &SettingsStore, version: u32) -> Result<(), String> {
     store
         .update(|s| s.onboarding = s.onboarding.max(version))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     Ok(())
 }
 
 pub fn set_whats_new(store: &SettingsStore, enabled: bool) -> Result<(), String> {
     store
         .update(|s| s.whats_new = enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     Ok(())
 }
 
 pub fn set_update_notify(store: &SettingsStore, enabled: bool) -> Result<(), String> {
     store
         .update(|s| s.update_notify = enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     Ok(())
 }
 
@@ -716,7 +735,7 @@ pub fn set_hardware_acceleration(
 ) -> Result<(), String> {
     let updated = store
         .update(|s| s.hardware_acceleration = enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     log::info!("hardware acceleration set; enabled={enabled}");
     graphics.apply(&updated);
     Ok(())
@@ -730,7 +749,7 @@ pub fn set_graphics_adapter(
 ) -> Result<(), String> {
     let updated = store
         .update(|s| s.graphics_adapter = adapter)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     log::info!("graphics adapter set; adapter={log_id}");
     graphics.apply(&updated);
     Ok(())
@@ -740,7 +759,7 @@ pub fn note_version_seen(store: &SettingsStore, version: &str) -> Result<(), Str
     if store.get().seen_version != version {
         store
             .update(|s| s.seen_version = version.into())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| os_message::io_error(&e))?;
     }
     Ok(())
 }
@@ -748,7 +767,7 @@ pub fn note_version_seen(store: &SettingsStore, version: &str) -> Result<(), Str
 pub fn set_close_to_tray(store: &SettingsStore, value: bool) -> Result<(), String> {
     store
         .update(|s| s.close_to_tray = value)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     Ok(())
 }
 
@@ -771,7 +790,7 @@ pub fn set_tray(
                 s.tray_menu = menu;
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     shell.apply_tray(&saved);
     Ok(())
 }
@@ -785,7 +804,7 @@ pub fn set_desktop_monitor(
     }
     store
         .update(|s| patch.apply(&mut s.desktop_monitor))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     Ok(())
 }
 
@@ -799,8 +818,21 @@ pub fn set_taskbar_monitor(
     }
     let saved = store
         .update(|s| patch.apply(&mut s.taskbar_monitor))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     shell.apply_taskbar_monitor(&saved.taskbar_monitor);
+    Ok(())
+}
+
+/// The limits that colour the monitors' readings and the tray icon. The
+/// interface colours the monitors from the settings returned; the tray icon
+/// follows with its next sample.
+pub fn set_thresholds(store: &SettingsStore, patch: ThresholdsPatch) -> Result<(), String> {
+    if !patch.valid() {
+        return Err(tr!("app.invalidRequest"));
+    }
+    store
+        .update(|s| patch.apply(&mut s.thresholds))
+        .map_err(|e| os_message::io_error(&e))?;
     Ok(())
 }
 
@@ -821,7 +853,7 @@ pub fn set_background_intervals(
             s.minimized_interval = minimized;
             s.tray_interval = tray;
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     sampler.send(saved.background_intervals());
     Ok(())
 }
@@ -834,7 +866,7 @@ pub fn set_rules(
 ) -> Result<(), String> {
     store
         .update(|s| s.rules = rules.clone())
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     apply_rules(rules);
     sampler.send(Control::Refresh);
     Ok(())
@@ -960,7 +992,7 @@ pub fn set_history_enabled(
     let path = location.write();
     store
         .update(|s| s.history = enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     sampler.send(Control::SetHistoryDir(
         (enabled && location.recording_allowed).then(|| path.clone()),
     ));
@@ -1092,7 +1124,7 @@ pub fn set_kernel_sensors(
     }
     store
         .update(|s| s.kernel_sensors = enabled)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| os_message::io_error(&e))?;
     sampler.send(Control::SetKernelSensors(enabled));
     Ok(())
 }
@@ -1546,6 +1578,118 @@ mod tests {
             Err(AppActionError::Action(ActionError::NotFound))
         ));
         assert!(matches!(guarded(true, Ok(())), Ok(())));
+    }
+
+    /// A router that answers every operation with `route`.
+    struct Routes(PrivilegedRoute);
+
+    impl PrivilegeRouter for Routes {
+        fn is_own_service(&self, _: &str) -> bool {
+            false
+        }
+        fn validate_operation(&self, _: &PrivilegedOperation) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn route(&self, _: &PrivilegedOperation) -> Result<PrivilegedRoute, String> {
+            Ok(self.0.clone())
+        }
+        fn ensure_kernel_sensors_ready(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn kernel_sensors_diagnostic_status(&self) -> String {
+            String::new()
+        }
+        fn find_handle_lockers(&self, _: Vec<String>) -> argus_core::handles::HandleReport {
+            argus_core::handles::HandleReport::default()
+        }
+    }
+
+    /// A process action denied with administrator rights in hand, elevated
+    /// or through the service, says the target guards itself; without them,
+    /// or with an outdated service, the usual guidance stands.
+    #[test]
+    fn a_process_action_denied_with_administrator_rights_says_so() {
+        let birth = ProcessBirthMs::from_raw(1);
+        let operations = [
+            PrivilegedOperation::Terminate {
+                pid: 4,
+                create_time: birth,
+            },
+            PrivilegedOperation::Priority {
+                pid: 4,
+                create_time: birth,
+                priority: Priority::High,
+            },
+            PrivilegedOperation::Efficiency {
+                pid: 4,
+                create_time: birth,
+                on: true,
+            },
+            PrivilegedOperation::IoPriority {
+                pid: 4,
+                create_time: birth,
+                priority: IoPriority::Low,
+            },
+            PrivilegedOperation::MemoryPriority {
+                pid: 4,
+                create_time: birth,
+                priority: MemoryPriority::Low,
+            },
+            PrivilegedOperation::Suspend {
+                pid: 4,
+                create_time: birth,
+                suspend: false,
+            },
+        ];
+        let replied_denial = || {
+            Routes(PrivilegedRoute::Replied(Box::new(PrivilegedReply::Error(
+                ActionError::AccessDenied,
+            ))))
+        };
+        for operation in operations {
+            let run = |elevated: bool, router: &dyn PrivilegeRouter| {
+                privileged(elevated, router, operation.clone(), done, denied)
+            };
+            assert!(
+                matches!(
+                    run(false, &replied_denial()),
+                    Err(AppActionError::AccessDeniedPrivileged)
+                ),
+                "{operation:?} through the service"
+            );
+            assert!(
+                matches!(
+                    run(true, &Routes(PrivilegedRoute::Absent)),
+                    Err(AppActionError::AccessDeniedPrivileged)
+                ),
+                "{operation:?} elevated"
+            );
+            assert!(
+                matches!(
+                    run(false, &Routes(PrivilegedRoute::Absent)),
+                    Err(AppActionError::Action(ActionError::AccessDenied))
+                ),
+                "{operation:?} without the service"
+            );
+            assert!(
+                matches!(
+                    run(false, &Routes(PrivilegedRoute::Outdated)),
+                    Err(AppActionError::ServiceOutdated)
+                ),
+                "{operation:?} with an outdated service"
+            );
+        }
+        // Closing a connection keeps the general denial.
+        let close = PrivilegedOperation::CloseConnection {
+            local_address: "192.0.2.1".into(),
+            local_port: 1,
+            remote_address: "198.51.100.1".into(),
+            remote_port: 2,
+        };
+        assert!(matches!(
+            privileged(false, &replied_denial(), close, done, denied),
+            Err(AppActionError::Action(ActionError::AccessDenied))
+        ));
     }
 
     #[test]

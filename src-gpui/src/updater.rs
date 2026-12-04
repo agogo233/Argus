@@ -17,14 +17,15 @@
 //! its version is installed.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::native_runtime::{Host, HostEvent, Url};
-use crate::update_transport::{Error, Update};
+use crate::update_state::{Inner, Ready};
+pub use crate::update_state::{InstallError, ReleaseEntry, UpdatePhase, UpdateStatus, Updates};
+use crate::update_transport::{Error, SIGNATURE, Update, verify_signed};
 use argus_core::tr;
 use serde::{Deserialize, Serialize};
 
@@ -57,59 +58,6 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const MAX_NOTES_BYTES: usize = 512 * 1024;
 const MAX_RELEASES: usize = 50;
 
-/// One changelog entry, as changelog/zh-CN.md has it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ReleaseEntry {
-    pub version: String,
-    /// `YYYY-MM-DD`.
-    pub date: String,
-    /// The entry's Markdown.
-    pub notes: String,
-    /// The entry in other languages, by locale (`de-DE`: changelog/de-DE.md).
-    /// Notes signed before 0.3 have none, those up to 0.4.0 English only.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub translations: BTreeMap<String, String>,
-}
-
-/// Lifecycle phase of the background updater.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum UpdatePhase {
-    Disabled,
-    #[default]
-    Idle,
-    Checking,
-    UpToDate,
-    Available,
-    Downloading,
-    Ready,
-    Installing,
-    Error,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct UpdateStatus {
-    pub state: UpdatePhase,
-    pub version: Option<String>,
-    /// Signed changelog entries of `version` and the releases before it,
-    /// newest first.
-    pub releases: Option<Vec<ReleaseEntry>>,
-    /// Release date, Unix ms.
-    pub date: Option<i64>,
-    pub received: u64,
-    /// The installer's size once known.
-    pub total: Option<u64>,
-    /// Why the last check failed, or why updates are disabled.
-    pub error: Option<String>,
-    /// Last finished check, Unix ms.
-    pub checked_at: Option<i64>,
-    /// Where the last answer came from: "GitHub" or the proxy's host.
-    pub source: Option<String>,
-    /// Not an installation (the standalone exe): updates are downloaded by hand.
-    pub portable: bool,
-}
-
 /// Release notes as a manifest carries them (`argus` in latest.json): the
 /// exact text that was signed, and its signature.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,137 +85,6 @@ struct Pending {
     date: Option<i64>,
     signed_notes: Option<SignedNotes>,
     source: Option<String>,
-}
-
-/// The verified installer of `version`, on disk.
-#[derive(Clone)]
-struct Ready {
-    version: String,
-    path: PathBuf,
-    signature: String,
-}
-
-struct Inner {
-    status: UpdateStatus,
-    ready: Option<Ready>,
-    next_check: i64,
-    /// A check is running (`check`); there is never more than one.
-    checking: bool,
-    /// Bumped by `reset`: what a running check finds after that belongs to
-    /// the channel before, so it drops it and looks again.
-    generation: u64,
-}
-
-impl Inner {
-    fn new(status: UpdateStatus) -> Self {
-        Self {
-            status,
-            ready: None,
-            next_check: 0,
-            checking: false,
-            generation: 0,
-        }
-    }
-
-    /// Forgets the downloaded update (another channel), unless an installer
-    /// is starting. A check under way looks again once it ends, so meanwhile
-    /// the state says checking. Returns whether it forgot.
-    fn reset(&mut self) -> bool {
-        if matches!(
-            self.status.state,
-            UpdatePhase::Disabled | UpdatePhase::Installing
-        ) {
-            return false;
-        }
-        self.generation += 1;
-        self.ready = None;
-        self.next_check = 0;
-        self.status = UpdateStatus {
-            state: if self.checking {
-                UpdatePhase::Checking
-            } else {
-                UpdatePhase::Idle
-            },
-            portable: self.status.portable,
-            ..Default::default()
-        };
-        true
-    }
-
-    /// Starts a check unless one is running: its generation.
-    fn begin_check(&mut self) -> Option<u64> {
-        if self.checking {
-            return None;
-        }
-        self.checking = true;
-        Some(self.generation)
-    }
-
-    /// Ends a check of `generation`, or returns the generation to check again
-    /// for when a reset came meanwhile. Under the same lock as `reset`, so a
-    /// reset either reaches this check or finds none running and the caller
-    /// starts one.
-    fn end_check(&mut self, generation: u64) -> Option<u64> {
-        if self.generation != generation {
-            return Some(self.generation);
-        }
-        self.checking = false;
-        None
-    }
-
-    /// Whether what a check of `generation` found still applies: not after a
-    /// reset, and never while an installer is starting, whose state only the
-    /// install itself ends.
-    fn current(&self, generation: u64) -> bool {
-        self.generation == generation && self.status.state != UpdatePhase::Installing
-    }
-
-    /// Hands out the ready installer to run, now installing.
-    fn start_install(&mut self) -> Option<Ready> {
-        let ready = self
-            .ready
-            .clone()
-            .filter(|_| self.status.state == UpdatePhase::Ready)?;
-        self.status.state = UpdatePhase::Installing;
-        self.status.error = None;
-        Some(ready)
-    }
-
-    /// The installer did not start: offered again, with `error` unless the
-    /// administrator prompt was declined; or, `changed` on disk, dropped.
-    fn install_failed(&mut self, changed: bool, error: Option<String>) {
-        if self.status.state != UpdatePhase::Installing {
-            return;
-        }
-        if changed {
-            self.ready = None;
-            self.next_check = 0;
-            self.status.state = UpdatePhase::Error;
-        } else {
-            self.status.state = UpdatePhase::Ready;
-        }
-        self.status.error = error;
-    }
-}
-
-pub struct Updates(Mutex<Inner>);
-
-/// Why an update was not installed. `cancelled`: the administrator prompt
-/// was declined, which is no failure.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct InstallError {
-    pub cancelled: bool,
-    pub message: String,
-}
-
-impl InstallError {
-    fn failed(message: String) -> Self {
-        Self {
-            cancelled: false,
-            message,
-        }
-    }
 }
 
 fn now_ms() -> i64 {
@@ -513,8 +330,14 @@ fn sources(route: UpdateRoute, proxy: &str) -> Vec<ReleaseSource> {
     }
 }
 
+/// `url`, through the proxy prefix `source` if there is one. A prefix that
+/// makes no address was written into the settings by hand: Argus saves only
+/// those `normalize_proxy` accepts.
 fn via(url: &str, source: Option<&str>) -> Result<Url, String> {
-    Url::parse(&format!("{}{url}", source.unwrap_or_default())).map_err(|e| e.to_string())
+    Url::parse(&format!("{}{url}", source.unwrap_or_default())).map_err(|_| match source {
+        Some(_) => tr!("updater.proxyInvalid"),
+        None => tr!("updater.addressInvalid"),
+    })
 }
 
 /// Checks that a proxy prefix is an https URL the GitHub URL can follow.
@@ -540,14 +363,59 @@ fn describe(e: &Error) -> String {
             tr!("updater.signatureFailed")
         }
         Error::ReleaseNotFound => tr!("updater.notFound"),
-        Error::Reqwest(e) if e.is_timeout() => tr!("updater.timeout"),
-        Error::Reqwest(e) if e.is_connect() => tr!("updater.connectFailed"),
-        other => other.to_string(),
+        Error::Reqwest(e) => RequestFailure::of(e).text(),
     }
 }
 
-/// What the diagnostic log records for a failed signature check.
-const SIGNATURE: &str = "signature or certificate validation failed";
+/// What kept a request to a release source from its answer, as far as
+/// reqwest tells it: said in the interface's words, never in reqwest's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestFailure {
+    Timeout,
+    /// The server's name did not resolve.
+    Dns,
+    /// No connection, a failed TLS handshake included: reqwest tells the
+    /// two apart only through the TLS crate's own error type.
+    Connect,
+    /// The server answered with an error status.
+    Status(u16),
+    /// The answer broke off or could not be read.
+    Interrupted,
+    Redirects,
+    Other,
+}
+
+impl RequestFailure {
+    fn of(e: &reqwest::Error) -> Self {
+        if e.is_timeout() {
+            Self::Timeout
+        } else if e.is_dns() {
+            Self::Dns
+        } else if e.is_connect() {
+            Self::Connect
+        } else if let Some(status) = e.status() {
+            Self::Status(status.as_u16())
+        } else if e.is_body() || e.is_decode() {
+            Self::Interrupted
+        } else if e.is_redirect() {
+            Self::Redirects
+        } else {
+            Self::Other
+        }
+    }
+
+    fn text(self) -> String {
+        match self {
+            Self::Timeout => tr!("updater.timeout"),
+            Self::Dns => tr!("updater.dnsFailed"),
+            Self::Connect => tr!("updater.connectFailed"),
+            Self::Status(code) => tr!("updater.httpStatus", code = code),
+            Self::Interrupted => tr!("updater.interrupted"),
+            Self::Redirects => tr!("updater.redirects"),
+            Self::Other => tr!("updater.requestFailed"),
+        }
+    }
+}
 
 /// What the log records about an updater error: fixed English words, never
 /// the interface text from `describe` (in Chinese it classifies as nothing
@@ -603,40 +471,6 @@ fn join(failures: &[String]) -> String {
 
 fn signature_error(e: &Error) -> bool {
     matches!(e, Error::Minisign | Error::MissingSignedVersion)
-}
-
-/// Checks a minisign signature and the version it was signed for (the
-/// trusted comment's `version:`), as releases up to 0.3.4 do. The error is
-/// for the log only.
-pub(crate) fn verify_signed(
-    data: &[u8],
-    signature: &str,
-    pubkey: &str,
-    version: &str,
-) -> Result<(), &'static str> {
-    use base64::Engine;
-    use minisign_verify::{PublicKey, Signature};
-    let failed = || SIGNATURE;
-    // Tauri stores both as base64 of the minisign text files.
-    let text = |base64: &str| {
-        base64::engine::general_purpose::STANDARD
-            .decode(base64.trim())
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(failed)
-    };
-    let key = PublicKey::decode(&text(pubkey)?).map_err(|_| failed())?;
-    let signature = Signature::decode(&text(signature)?).map_err(|_| failed())?;
-    key.verify(data, &signature, true).map_err(|_| failed())?;
-    // Only now is the trusted comment, and the version in it, known to be signed.
-    let signed = signature
-        .trusted_comment()
-        .split('\t')
-        .find_map(|field| field.strip_prefix("version:"));
-    match signed {
-        Some(v) if v.trim_start_matches('v') == version.trim_start_matches('v') => Ok(()),
-        _ => Err(failed()),
-    }
 }
 
 /// The signed release notes a manifest carries, if any.
@@ -985,7 +819,7 @@ fn keep(app: &Host, mut pending: Pending, bytes: &[u8]) -> Result<Ready, String>
     let name = file_name(&pending.version).ok_or_else(|| tr!("updater.invalidVersion"))?;
     fs::create_dir_all(&dir).map_err(|e| {
         argus_core::diagnostics::file_failure("update cache directory creation", &dir, &e);
-        e.to_string()
+        argus_core::os_message::io_error(&e)
     })?;
     let path = dir.join(&name);
     write_new(&path, bytes)?;
@@ -1028,7 +862,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
                 ),
             );
             let _ = fs::remove_file(&partial);
-            e.to_string()
+            argus_core::os_message::io_error(&e)
         })
 }
 
@@ -1197,19 +1031,21 @@ enum Failure {
 }
 
 impl Failure {
-    /// An io error's text carries its code ("(os error 5)") in any language.
+    /// Rust's text for an io error carries its code ("(os error 5)") in any
+    /// language. What it shows is looked up in the interface language where Windows has
+    /// it; what it logs keeps only the code.
     fn io(e: &std::io::Error) -> Self {
-        let shown = e.to_string();
         Self::Other {
-            logged: argus_core::diagnostics::failure(&shown),
-            shown,
+            logged: argus_core::diagnostics::failure(&e.to_string()),
+            shown: argus_core::os_message::io_error(e),
         }
     }
 
     /// A Windows error's message is in the system's language; its code is not.
     fn system(e: &windows::core::Error) -> Self {
+        let code = e.code().0 as u32;
         Self::Other {
-            shown: e.message(),
+            shown: argus_core::os_message::hresult_text(code),
             logged: argus_core::diagnostics::failure(&format!("{:#010x}", e.code().0 as u32)),
         }
     }
@@ -1281,14 +1117,7 @@ fn launch(app: &Host, ready: &Ready) -> Failure {
         };
     }
     drop(file);
-    // std::process::exit skips RunEvent::Exit.
-    crate::window_state::flush();
-    crate::disk_reads::finish();
-    crate::shutdown_all(app);
-    crate::stop_network_session();
-    crate::frontend::flush_preferences();
-    log::logger().flush();
-    std::process::exit(0);
+    crate::exit_now(app)
 }
 
 /// Whether the app was relaunched by an update started from the tray; clears the marker.
@@ -1377,6 +1206,85 @@ mod tests {
             "gh-proxy.com"
         );
         assert_eq!(ReleaseSource::GitHub.label(), "GitHub");
+    }
+
+    /// A proxy written into the settings by hand that makes no address is
+    /// told in the interface's words, not the URL parser's.
+    #[test]
+    fn a_proxy_that_makes_no_address_is_told_as_such() {
+        crate::catalog::register();
+        let source = ReleaseSource::Proxy("contoso proxy/".into());
+        let error = source.manifest(UpdateChannel::Stable).unwrap_err();
+        assert_eq!(error, tr!("updater.proxyInvalid"));
+        assert_ne!(error, "updater.proxyInvalid");
+        assert_eq!(source.label(), "proxy");
+    }
+
+    /// Every kind of failed request has a text of its own in the interface's
+    /// words, an error status with its code, never reqwest's English.
+    #[test]
+    fn a_failed_request_is_told_in_the_interfaces_words() {
+        crate::catalog::register();
+        let kinds = [
+            RequestFailure::Timeout,
+            RequestFailure::Dns,
+            RequestFailure::Connect,
+            RequestFailure::Status(404),
+            RequestFailure::Interrupted,
+            RequestFailure::Redirects,
+            RequestFailure::Other,
+        ];
+        let texts = kinds.map(RequestFailure::text);
+        for (i, (kind, text)) in kinds.iter().zip(&texts).enumerate() {
+            assert!(!text.starts_with("updater."), "{kind:?} has no text");
+            assert!(!texts[..i].contains(text), "{kind:?} is told like another");
+        }
+        assert!(RequestFailure::Status(503).text().contains("503"));
+        // A request that cannot be built fails at once, offline.
+        let error = reqwest::Client::new()
+            .get("not an address")
+            .build()
+            .unwrap_err();
+        assert_eq!(RequestFailure::of(&error), RequestFailure::Other);
+        let error = Error::Reqwest(error);
+        assert_ne!(describe(&error), error.to_string());
+    }
+
+    /// An error status from the server, as a proxy that lacks a file
+    /// answers, is told by its code.
+    #[test]
+    fn an_error_status_is_told_by_its_code() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let error = runtime.block_on(async {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{address}/"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap_err()
+        });
+        server.join().unwrap();
+        assert_eq!(RequestFailure::of(&error), RequestFailure::Status(404));
     }
 
     #[test]

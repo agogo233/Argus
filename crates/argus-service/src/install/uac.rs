@@ -10,11 +10,12 @@ use windows::Win32::System::Threading::INFINITE;
 use windows::core::PCWSTR;
 
 use super::health::{Health, OwnerStore, Record, ServiceStatus, directory, examine, status};
-use super::scm::{Machine, ScmControl, binary, open, scm, unless_orphaned};
+use super::scm::{Machine, ScmControl, binary, unless_orphaned};
 use super::tx::{
     clean, install_or_update, prepare_task_manager_update, replacement_failure,
     restore_for_removal, restore_task_manager, unregister,
 };
+use crate::registration::{open, scm};
 use crate::security;
 use crate::util::{
     DAMAGED, OTHER_OWNER, Result, ServiceIssue, TASK_MANAGER_FOLLOW, io, issue, wide, win,
@@ -296,7 +297,7 @@ pub fn manage(action: ManageServiceAction) -> std::result::Result<ServiceStatus,
     struct Busy;
     impl Drop for Busy {
         fn drop(&mut self) {
-            crate::verified::global().invalidate();
+            crate::service().invalidate();
             MANAGING.store(false, Ordering::Release);
         }
     }
@@ -340,8 +341,6 @@ pub fn manage(action: ManageServiceAction) -> std::result::Result<ServiceStatus,
         .map_err(|err| match err {
             crate::uac::Error::Shell(code) | crate::uac::Error::ExitCode(code) => map_code(code),
             crate::uac::Error::NoProcessHandle | crate::uac::Error::Timeout => map_code(6),
-            crate::uac::Error::ShellMessage(message)
-            | crate::uac::Error::ExitCodeMessage(message) => ServiceIssue::Text { message },
         })?;
         if exit != 0 {
             return Err(map_code(exit));

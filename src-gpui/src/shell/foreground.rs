@@ -75,7 +75,8 @@ pub fn open_url(url: &str) -> Result<(), String> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    let opened = unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.to_string());
+    let opened = unsafe { ShellExecuteExW(&mut info) }
+        .map_err(|e| argus_core::os_message::hresult_text(e.code().0 as u32));
     if com.is_ok() {
         unsafe { CoUninitialize() };
     }
@@ -90,14 +91,14 @@ pub fn show_main(app: &Host) {
         }
         let _ = window.set_focus();
     }
-    crate::hotkey::retry_failed(app);
+    super::hotkey::retry_failed(app);
 }
 
 pub fn hide_main(window: &NativeWindow) {
     if let Ok(hwnd) = window.hwnd() {
         crate::window_motion::hide(hwnd);
     }
-    crate::hotkey::resume_if_suspended(window.app_handle());
+    super::hotkey::resume_if_suspended(window.app_handle());
 }
 
 /// The hotkey: hides the window when it is the one in use, or else shows

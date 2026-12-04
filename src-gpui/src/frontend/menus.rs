@@ -977,7 +977,7 @@ impl Desktop {
         }
         // A right press on one of the rows picked together keeps them and
         // opens what acts on all of them; on another row it picks that one.
-        if self.nav.page == "processes" && row.section.is_none() && self.is_picked(&row.key) {
+        if self.nav.page == Page::Processes && row.section.is_none() && self.is_picked(&row.key) {
             self.process.deselect_due = None;
             let items = self.selection_menu(column, cx);
             self.open_popup(items, window, cx);
@@ -986,16 +986,13 @@ impl Desktop {
         }
         if row.section.is_none() {
             self.process.deselect_due = None;
-            if self.nav.page == "processes" {
+            if self.nav.page == Page::Processes {
                 self.end_picks(Some(&row.key));
             }
-            let before = self
-                .process
-                .selected
-                .insert(self.nav.page.clone(), row.key.clone());
+            let before = self.process.selected.insert(self.nav.page, row.key.clone());
             // The details pane shows the row now: read what it lists, as a
             // left press does.
-            if self.nav.page == "processes" && before.as_ref() != Some(&row.key) {
+            if self.nav.page == Page::Processes && before.as_ref() != Some(&row.key) {
                 self.details_track(&row.key, window, cx);
                 self.sync_extra_counters(true);
             }
@@ -1007,7 +1004,7 @@ impl Desktop {
         let details = self.cells_text(&row, cx);
         // Their name column is what Ctrl+C copies; it gets its own item, as
         // the process list's copy submenu has "Name".
-        let first = tables::first_column(&self.nav.page);
+        let first = tables::first_column(self.nav.page);
         let name_cell = details
             .is_some()
             .then(|| self.cell_copy(&row, first, cx))
@@ -1015,7 +1012,7 @@ impl Desktop {
         let cell = column
             .filter(|key| {
                 row.section.is_none()
-                    && list_copy::LISTS.contains(&self.nav.page.as_str())
+                    && self.nav.page.is_list()
                     && !(name_cell.is_some() && *key == first)
             })
             .and_then(|key| self.cell_copy(&row, key, cx));
@@ -1077,10 +1074,10 @@ impl Desktop {
             items.extend(self.user_menu(row));
             return items;
         }
-        let mut items = match self.nav.page.as_str() {
-            "processes" => self.process_menu(row),
-            "services" => self.service_menu(row),
-            "startup" => {
+        let mut items = match self.nav.page {
+            Page::Processes => self.process_menu(row),
+            Page::Services => self.service_menu(row),
+            Page::Startup => {
                 let Some(item) = row.startup_info() else {
                     return Vec::new();
                 };
@@ -1142,11 +1139,11 @@ impl Desktop {
                     MenuItem::separator(),
                 ]
             }
-            "network" => self.connection_menu(row),
+            Page::Network => self.connection_menu(row),
             _ => vec![],
         };
         // A program's heading has no mark of its own: its connections do.
-        if self.nav.page != "processes" && !(self.nav.page == "network" && row.expandable) {
+        if self.nav.page != Page::Processes && !(self.nav.page == Page::Network && row.expandable) {
             items.extend(self.mark_menu(row));
         }
         items
@@ -1160,7 +1157,7 @@ impl Desktop {
         let identity_ready = members.iter().all(|member| member.create_time.0 >= 0);
         let args = json!({"members": &members, "name": row.title});
         let mut items = Vec::new();
-        if self.process.view == "tree" && row.expandable {
+        if self.process.view == ProcessView::Tree && row.expandable {
             for (expand, name, glyph) in [
                 (true, "common.expand", "ChevronDown"),
                 (false, "common.collapse", "ChevronRight"),
@@ -1200,16 +1197,11 @@ impl Desktop {
                 .disabled(!identity_ready),
             );
         }
-        if self.data.get("desktopShell").is_some_and(|shell| {
-            members.iter().any(|member| {
-                shell["pid"].as_u64() == Some(u64::from(member.pid))
-                    && shell["createTime"].as_i64() == Some(member.create_time.0)
-            })
-        }) {
+        if let Some(shell) = desktop_shell_member(&members, self.held.desktop_shell.get()) {
             items.push(
                 MenuItem::new(
                     label("tasks.explorer.restart"),
-                    FrontendAction::Dialog("restartExplorer".into(), json!(primary)),
+                    FrontendAction::Dialog("restartExplorer".into(), json!(shell)),
                 )
                 .icon("RestartIcon"),
             );
@@ -1240,7 +1232,7 @@ impl Desktop {
             .disabled(watch_target.is_none()),
         );
         items.push(MenuItem::separator());
-        if row.expandable && self.process.view != "tree" {
+        if row.expandable && self.process.view != ProcessView::Tree {
             items.push(MenuItem::new(
                 label(if row.expanded {
                     "common.collapse"
@@ -1261,7 +1253,7 @@ impl Desktop {
             });
             // The System process and Idle have no program to debug or dump.
             let kernel = pid == 0 || pid == 4;
-            if let Some(debugger) = self.data.get("debugger").and_then(Value::as_str) {
+            if let Some(debugger) = self.held.debugger.get() {
                 let mut args = target.clone();
                 args["debugger"] = json!(debugger);
                 items.push(
@@ -1328,9 +1320,10 @@ impl Desktop {
         );
         if !group {
             let command = self
-                .data
-                .get(&format!("details:{}", row.key))
-                .and_then(|info| info["commandLine"].as_str())
+                .held
+                .details
+                .get(&row.key)
+                .and_then(|info| info.command_line.as_deref())
                 .or(primary.facts.command_line.as_deref())
                 .filter(|command| !command.is_empty());
             copies.push(
@@ -1782,6 +1775,21 @@ fn shared_text(
         .then_some(first)
 }
 
+/// The member that is the desktop's own Explorer, whose identity a restart
+/// must name. An app group stands for its earliest-started member, and after
+/// a restart the new shell is usually the latest of the Explorer processes
+/// (a folder window may run in a process of its own).
+fn desktop_shell_member<'a>(
+    members: &[&'a argus_core::ProcessRow],
+    shell: Option<&crate::explorer::Identity>,
+) -> Option<&'a argus_core::ProcessRow> {
+    let shell = shell?;
+    members
+        .iter()
+        .copied()
+        .find(|member| member.pid == shell.pid && member.create_time == shell.create_time)
+}
+
 /// The single member of `row` whose window a "Window" submenu may
 /// control: the sole member of a single-process row, or the one member of an
 /// app group that owns a taskbar window (e.g. a Chromium/Electron host process
@@ -1855,7 +1863,8 @@ fn window_submenu(
 mod tests {
     // Named imports keep the glob-imported GPUI `test` macro out of scope.
     use super::{
-        FrontendAction, MenuItem, menu_origin, submenu_origin, tidy, window_submenu, window_target,
+        FrontendAction, MenuItem, desktop_shell_member, menu_origin, submenu_origin, tidy,
+        window_submenu, window_target,
     };
     use argus_core::app_windows::WindowState;
     use gpui_kit::{point, px, size};
@@ -1927,6 +1936,35 @@ mod tests {
             submenu_origin(point(px(100.), px(400.)), menu_size, 74., sub, viewport).y,
             px(402.)
         );
+    }
+
+    #[test]
+    fn explorer_restart_names_the_shell_rather_than_the_group_lead() {
+        use crate::explorer::Identity;
+        use argus_core::{ProcessBirthMs, ProcessRow};
+
+        let explorer = |pid, create_time| ProcessRow {
+            pid,
+            create_time: ProcessBirthMs(create_time),
+            ..Default::default()
+        };
+        // A folder window's own process, then the shell Windows restarted after it.
+        let folder = explorer(9100, 1_792_249_514_645);
+        let shell = explorer(10_240, 1_792_249_600_000);
+        let members = [&folder, &shell];
+        let identity = Identity {
+            pid: 10_240,
+            create_time: ProcessBirthMs(1_792_249_600_000),
+        };
+        let target = desktop_shell_member(&members, Some(&identity)).map(|p| p.pid);
+        assert_eq!(target, Some(10_240));
+        // A reused PID is another process; an unknown shell offers no restart.
+        let reused = Identity {
+            pid: 9100,
+            create_time: ProcessBirthMs(1_792_249_700_000),
+        };
+        assert!(desktop_shell_member(&members, Some(&reused)).is_none());
+        assert!(desktop_shell_member(&members, None).is_none());
     }
 
     #[test]

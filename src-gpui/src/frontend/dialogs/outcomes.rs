@@ -145,8 +145,8 @@ impl Desktop {
                     }
                     // A folder for the history, from its settings card.
                     None if self.overlay.busy.remove("pickHistory") => {
-                        self.data.insert("historyMoveTo".into(), json!(path));
-                        self.data.insert("historyMoveRecords".into(), json!(true));
+                        self.perf.history_move_to = Some(path.to_owned());
+                        self.perf.history_move_records = true;
                     }
                     _ => {}
                 }
@@ -266,7 +266,7 @@ impl Desktop {
             PendingCommand::Unit("find_lockers") => {
                 let text_error = if error.kind() == "notFound" {
                     label("fileLock.error.notFound")
-                } else if error.kind() == "os" {
+                } else if error.cause().is_some() {
                     message
                 } else {
                     tr!("fileLock.error.failed", error = message)
@@ -298,6 +298,13 @@ impl Desktop {
                 self.notify_toast_for(ToastKind::Error, message, 8000);
             }
             PendingCommand::Unit("sign_out_user") => self.signed_out(Some((error, &message))),
+            // The host's message is Windows's words alone: say what failed.
+            PendingCommand::Unit("reveal_in_explorer") => {
+                self.notify_toast(
+                    ToastKind::Error,
+                    tr!("common.openFileLocationFailed", error = message.trim()),
+                );
+            }
             PendingCommand::Unit("open_user_accounts") => {
                 self.notify_toast(ToastKind::Error, label("processes.user.manageFailed"));
             }

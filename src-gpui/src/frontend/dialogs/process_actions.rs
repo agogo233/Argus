@@ -116,15 +116,36 @@ impl Desktop {
             .filter(|r| r.result.is_err())
             .collect::<Vec<_>>();
         let total = results.len();
-        let first_error = failed
+        // Rows picked together have their own texts: they count the
+        // processes instead of naming them (`picks`).
+        let picked = batch.picked.is_some();
+        // The first failure's cause alone, for the texts that say what failed
+        // themselves, and as a whole notice, for those that do not (ending).
+        let (first_error, first_notice) = failed
             .first()
             .and_then(|r| {
                 r.result.as_ref().err().map(|error| {
-                    self.action_error(
-                        command,
-                        Some(r.pid),
-                        &crate::app_command::RequestMeta::default(),
-                        error,
+                    // One of several names the process that failed, as the
+                    // list shows it: the group's or the picked rows' name
+                    // would say they all failed.
+                    let target = if total > 1 || picked {
+                        self.listed_name(r.pid).unwrap_or_else(|| {
+                            if picked {
+                                format!("PID {}", r.pid)
+                            } else {
+                                name.clone()
+                            }
+                        })
+                    } else {
+                        name.clone()
+                    };
+                    let meta = crate::app_command::RequestMeta {
+                        target_name: Some(target),
+                        ..Default::default()
+                    };
+                    (
+                        self.action_cause(command, Some(r.pid), &meta, error),
+                        self.action_error(command, Some(r.pid), &meta, error),
                     )
                 })
             })
@@ -135,9 +156,6 @@ impl Desktop {
                 Some(crate::app_command::HostActionError::ServiceOutdated)
             )
         });
-        // Rows picked together have their own texts: they count the
-        // processes instead of naming them (`picks`).
-        let picked = batch.picked.is_some();
         let scope = if picked {
             "actions.selection"
         } else {
@@ -161,7 +179,7 @@ impl Desktop {
                         ToastKind::Error,
                         tr!(
                             "actions.endGroup.partial",
-                            error = first_error,
+                            error = first_notice,
                             count = failed.len()
                         ),
                         5000,
@@ -176,7 +194,7 @@ impl Desktop {
                         2500,
                     )
                 } else {
-                    (ToastKind::Error, first_error, 5000)
+                    (ToastKind::Error, first_notice, 5000)
                 }
             }
             "endTree" => {
@@ -185,7 +203,7 @@ impl Desktop {
                     _ => None,
                 });
                 if !failed.is_empty() {
-                    (ToastKind::Error, first_error, 5000)
+                    (ToastKind::Error, first_notice, 5000)
                 } else if let Some(report) = report.filter(|r| r.criticality_unknown > 0) {
                     (
                         ToastKind::Error,
@@ -229,12 +247,9 @@ impl Desktop {
                 if failed.len() == total {
                     (
                         ToastKind::Error,
-                        format!(
-                            "{}：{first_error}",
-                            argus_core::i18n::format(
-                                &format!("{scope}.priority.failed"),
-                                &[("name", &name)]
-                            )
+                        argus_core::i18n::format(
+                            &format!("{scope}.priority.failed"),
+                            &[("name", &name), ("error", &first_error)],
                         ),
                         5000,
                     )
@@ -329,12 +344,9 @@ impl Desktop {
                 if failed.len() == total {
                     (
                         ToastKind::Error,
-                        format!(
-                            "{}：{first_error}",
-                            argus_core::i18n::format(
-                                &format!("{scope}.{action}.{state}.failed"),
-                                &[("name", &name)]
-                            )
+                        argus_core::i18n::format(
+                            &format!("{scope}.{action}.{state}.failed"),
+                            &[("name", &name), ("error", &first_error)],
                         ),
                         5000,
                     )
@@ -389,12 +401,14 @@ impl Desktop {
         if name.is_empty() {
             return;
         }
-        let rules = values(&self.data["settings"]["rules"]).to_vec();
-        if let Some(rule) = rules
+        let rule = self
+            .held
+            .settings
+            .rules
             .iter()
-            .find(|r| model::same_executable_name(text(r, "name"), name))
-        {
-            self.nav.focus_rule = Some((text(rule, "id").to_owned(), Instant::now()));
+            .find(|rule| model::same_executable_name(&rule.name, name));
+        if let Some(id) = rule.map(|rule| rule.id.clone()) {
+            self.nav.focus_rule = Some((id, Instant::now()));
             self.set_settings_section("rules", window, cx);
             return;
         }
@@ -424,8 +438,7 @@ impl Desktop {
                     .unwrap_or_default()
                     .as_nanos()
             );
-            let mut rules: Vec<argus_core::rules::ProcessRule> =
-                serde_json::from_value(this.data["settings"]["rules"].clone()).unwrap_or_default();
+            let mut rules = this.held.settings.rules.clone();
             let priority = process
                 .as_ref()
                 .and_then(model::priority_class)
@@ -444,7 +457,7 @@ impl Desktop {
             });
             this.request(
                 crate::app_command::AppCommand::SetRules { rules },
-                Some("settings"),
+                Some(Answer::Settings),
                 crate::app_command::RequestMeta::default(),
                 window,
                 cx,
@@ -566,12 +579,12 @@ impl Desktop {
         name: &str,
         error: &crate::app_command::HostActionError,
     ) -> String {
-        match error.localized_message() {
-            Some(reason) if error.kind() == "os" => argus_core::i18n::format(
+        match error.cause() {
+            Some(reason) => argus_core::i18n::format(
                 &format!("actions.{action}.failed"),
                 &[("name", &name), ("error", &reason)],
             ),
-            _ => self.action_error(
+            None => self.action_error(
                 command,
                 pid,
                 &crate::app_command::RequestMeta {
@@ -655,7 +668,11 @@ impl Desktop {
         };
         let mut message = label(&kind_key);
         if let Some(code) = code {
-            message = format!("{message} 0x{code:08X}");
+            message = tr!(
+                "tasks.explorer.errorCode",
+                error = message,
+                code = format!("0x{code:08X}")
+            );
         }
         let actions: Vec<(String, Handler)> = if shell_missing {
             vec![(

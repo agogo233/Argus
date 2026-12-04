@@ -3,10 +3,15 @@
 // JSX text and readable attributes use exact entries, then message patterns.
 import { languages, type Language } from "@/lib/languages";
 export type { Language } from "@/lib/languages";
+export type Join = "dateTime" | "range.times" | "range.dates";
 export interface Dictionary {
   exact: Record<string, string>;
   patterns: [string, string][];
   plurals?: Record<string, Record<string, string>>;
+  // The application's format.json templates that join a date and a time and
+  // the ends of a span (scripts/locales.mjs `joinKeys`), and its month names.
+  joins: Record<Join, string>;
+  months: string[];
 }
 
 // One language per document: the server sets it as it renders a page's demo,
@@ -46,6 +51,20 @@ export function registerDictionary(dictionary: Dictionary) {
   translated.clear();
 }
 const missing = new Set<string>();
+
+// Parts the demo has already written in the page's language, joined as the
+// application's format.json joins them: "11月3日 21:36", "Nov 3, 21:36",
+// "20:34～20:46". The result is in the page's language already: show it with
+// translate="no" or fill it into a translated message. Until a dictionary is
+// registered (the site's pages always register one) the parts are spaced.
+export function join(key: Join, values: Record<string, string>) {
+  const template = current?.joins?.[key];
+  if (!template) return Object.values(values).join(" ");
+  return template.replace(/\{(\w+)\}/g, (hole, name: string) => values[name] ?? hole);
+}
+// A month (0–11) as format.monthNames names it: "11" in Chinese, Japanese and
+// Korean, "Nov" in English. Like join, the result is in the page's language.
+export const month = (index: number) => current?.months?.[index] ?? String(index + 1);
 
 // A word that reads differently in one place (进程 is the page "Processes" in
 // the navigation, a "Process" column elsewhere) is looked up as context:text

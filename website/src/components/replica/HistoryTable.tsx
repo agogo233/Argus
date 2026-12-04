@@ -6,7 +6,7 @@ import { store, useShared } from "./store";
 import { Button, Segments, Select } from "./widgets";
 import { Icon, ProcessIcon } from "./icons";
 import { memory, processes, readings, heat, percent, type Process } from "./model";
-import { asleep, clock, durationLabel, fill, momentLabel, monthDay, rangeLabel, type Span } from "./historyTime";
+import { asleep, clock, durationLabel, fill, momentLabel, rangeLabel, type Span } from "./historyTime";
 import { byteRate, thousands, type ProcessKey } from "./metrics";
 import type { MenuEntry } from "./Pages";
 import { company } from "./Columns";
@@ -603,8 +603,10 @@ export function HistoryTable({
       </div>
       <div className="a-table" style={{ "--cols": cols } as CSSProperties}>
         <div className="a-thead" role="row">
-          <button className="a-th h-name-head" aria-sort={sortKey === "name" ? (desc ? "descending" : "ascending") : "none"} onClick={() => changeSort("name")}>
-            {"名称" + (sortKey === "name" ? (desc ? " ↓" : " ↑") : "")}
+          <button className="a-th h-name-head" data-i18n="column" aria-sort={sortKey === "name" ? (desc ? "descending" : "ascending") : "none"} onClick={() => changeSort("name")}>
+            {/* The arrow stays apart so that the name is translated alone. */}
+            名称
+            {sortKey === "name" ? (desc ? " ↓" : " ↑") : ""}
           </button>
           {showTrend && (
             <span className="a-th" title="所选范围内的变化，读数与最上方的轨道一致">{`趋势 · ${trendNames[trend]}`}</span>
@@ -616,7 +618,8 @@ export function HistoryTable({
               key={c.key}
               onClick={() => changeSort(c.key)}
             >
-              {labels[c.key] + (sortKey === c.key ? (desc ? " ↓" : " ↑") : "")}
+              {labels[c.key]}
+              {sortKey === c.key ? (desc ? " ↓" : " ↑") : ""}
             </button>
           ))}
         </div>
@@ -629,7 +632,7 @@ export function HistoryTable({
       </div>
       <footer className="a-busy-note">
         <span>
-          最早的记录 <b translate="no">{`${monthDay(-30 * 86400 + 9000)} ${clock(-30 * 86400 + 9000, false)}`}</b>
+          最早的记录 <b translate="no">{momentLabel(-30 * 86400 + 9000, false)}</b>
         </span>
         {recording.enabled ? (
           <span>通常每 5 秒记录一次，后台采样较慢时按实际间隔记录。最近 10 分钟保留每次采样的读数。</span>

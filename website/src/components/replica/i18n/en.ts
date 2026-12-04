@@ -307,6 +307,9 @@ export const exact: Record<string, string> = {
   "曲线面板": "Curves panel",
   "仪表面板": "Gauges panel",
   "暂停跟随最新读数": "Pause following the latest readings",
+  "继续跟随最新读数（右键单击图表或按 End）": "Resume following the latest readings (right-click the chart or press End)",
+  "清除游标（Esc）": "Clear the cursor (Esc)",
+  "每格 1 小时": "One cell per hour",
   "速度为合计，活动时间与温度取最高": "Total speed, max activity & temp",
   "速率为合计": "Total rate",
   "{device} {metric}": "{device} {metric}",
@@ -498,7 +501,7 @@ export const exact: Record<string, string> = {
   "没有匹配的启动项": "No matching startup apps",
   "启用": "Enable",
   "命令指向的程序已不存在，可禁用此项": "The program this command points to no longer exists; this item can be disabled",
-  "文件不存在": "The file doesn't exist",
+  "文件不存在": "File missing",
   "已启用": "Enabled",
   "已禁用": "Disabled",
   "禁用后可重新启用。更改“所有用户”的启动项需要管理员权限。": "Disabled items can be enabled again. Changing an all-users startup item requires administrator rights.",
@@ -842,6 +845,7 @@ export const exact: Record<string, string> = {
   "系统": "System",
   "中": "Medium",
   "应用": "Apps",
+  "picker:应用": "Apply",
   "后台进程": "Background processes",
   "Windows 进程": "Windows processes",
   "注册表（当前用户）": "Registry (current user)",
@@ -1086,6 +1090,7 @@ export const exact: Record<string, string> = {
   "公司名称": "Company",
   "会话 ID": "Session ID",
   "column:启动时间": "Start time",
+  "column:名称": "Name",
   "用户 CPU 时间": "User CPU time",
   "内核 CPU 时间": "Kernel CPU time",
   "基本优先级": "Base priority",
@@ -1202,6 +1207,7 @@ export const exact: Record<string, string> = {
   "展开所有": "Expand all",
   "折叠所有": "Collapse all",
   // Synced from the app: suspending, the new columns, column widths, user groups, the device list.
+  "该进程是系统关键进程，结束它会导致系统崩溃，操作已阻止。": "This is a critical system process. Ending it would crash Windows, so the action was blocked.",
   "暂停进程": "Suspend process",
   "恢复进程": "Resume process",
   "文件版本": "File version",
@@ -1634,10 +1640,6 @@ export const patterns: [string, string][] = [
   ["详细信息面板：{a}", "Details pane: {a}"],
   ["单击改为“{a}”，右键可直接选择", "Click for “{a}”; right-click to choose"],
   [
-    "{a} 是系统关键进程，结束该进程会导致系统崩溃，操作已阻止。",
-    "{a} is a critical system process. Ending it would crash Windows, so the action was blocked."
-  ],
-  [
     "已结束 {a}。",
     "Ended {a}."
   ],
@@ -1869,6 +1871,10 @@ export const patterns: [string, string][] = [
   ["已暂停 {name}。", "Suspended {name}."],
   ["已恢复 {name}。", "Resumed {name}."],
   ["{name} 是系统关键进程，暂停该进程会使 Windows 停止响应，操作已阻止。", "{name} is a critical system process. Suspending it would make Windows stop responding, so the action was blocked."],
+  // What failed, then why (the cause is an exact entry); the tree first, or
+  // the shorter one would take "X 的进程树" for the name.
+  ["无法结束 {name} 的进程树。{error}", "Couldn't end the process tree of {name}. {error}"],
+  ["无法结束 {name}。{error}", "Couldn't end {name}. {error}"],
   ["{name} 不能暂停或恢复。", "{name} can't be suspended or resumed."],
   ["暂停 {name}？", "Suspend {name}?"],
   ["将暂停 {name} 的全部 {count} 个进程，直到恢复。其窗口会停止响应，网络连接可能超时；部分程序（如游戏、带反作弊或自我保护的软件）可能因此出错。", "All {count} processes of {name} will stop until they are resumed. Their windows stop responding and network connections may time out; some programs (games, apps with anti-cheat or self-protection) may fail."],

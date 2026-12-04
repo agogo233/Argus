@@ -29,7 +29,7 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         // Rows picked together: the action takes all of them.
-        if self.nav.page == "processes" && self.picking() {
+        if self.nav.page == Page::Processes && self.picking() {
             let args = Self::selection_args(&self.picked_rows());
             self.open_dialog(kind, args, window, cx);
             return;
@@ -279,17 +279,18 @@ impl Desktop {
                 }),
                 Some((label("processes.user.signOut.action"), true)),
             ),
-            "closeConnection" => (
-                label("connections.menu.close"),
-                format!(
-                    "{}:{} → {}:{}",
-                    text(&args, "localAddress"),
-                    args["localPort"],
-                    text(&args, "remoteAddress"),
-                    args["remotePort"]
-                ),
-                Some((label("connections.menu.close"), true)),
-            ),
+            "closeConnection" => {
+                // The two ends as a failure's notice names them
+                // (`connections.close.failed`).
+                let (local, remote) = crate::app_command::RequestMeta::from_json(&args)
+                    .connection
+                    .unwrap_or_default();
+                (
+                    label("connections.menu.close"),
+                    format!("{local} → {remote}"),
+                    Some((label("connections.menu.close"), true)),
+                )
+            }
             "deleteService" => {
                 let title = text(&args, "title");
                 let mut body = tr!("services.delete.body", service = name);
@@ -423,7 +424,7 @@ impl Desktop {
                 ),
                 ModalKind::FileLock => {
                     // Stale results never survive a reopening.
-                    self.data.remove("lockers");
+                    self.held.forget(&Answer::Lockers);
                 }
                 _ => {}
             }
@@ -458,21 +459,21 @@ impl Desktop {
         if kind == "onboarding" {
             self.request(
                 crate::app_command::AppCommand::PrivilegedServiceStatus,
-                Some("privilege"),
+                Some(Answer::Privilege),
                 crate::app_command::RequestMeta::default(),
                 window,
                 cx,
             );
             self.request(
                 crate::app_command::AppCommand::TaskManagerStatus,
-                Some("taskmgr"),
+                Some(Answer::Taskmgr),
                 crate::app_command::RequestMeta::default(),
                 window,
                 cx,
             );
             self.request(
                 crate::app_command::AppCommand::AdministratorStatus,
-                Some("administrator"),
+                Some(Answer::Administrator),
                 crate::app_command::RequestMeta::default(),
                 window,
                 cx,
@@ -706,7 +707,10 @@ impl Desktop {
                     remote_port: args["remotePort"].as_u64().unwrap_or(0) as u16,
                 },
                 None,
-                crate::app_command::RequestMeta::default(),
+                crate::app_command::RequestMeta {
+                    connection: crate::app_command::RequestMeta::from_json(args).connection,
+                    ..Default::default()
+                },
                 window,
                 cx,
             ),
