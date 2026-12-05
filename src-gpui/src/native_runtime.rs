@@ -91,6 +91,13 @@ pub struct RestoredInfo {
 pub enum DesktopMonitorEvent {
     Moved([i32; 2]),
     Menu(DeskMenuAction),
+    /// The pointer rests on a group of readings (`shell::desk_hovered`), or
+    /// moved on to another after resting: the card of its device opens
+    /// beside the monitor, or takes the place of the one open.
+    Rest,
+    /// A button went down on the monitor: the card that resting there
+    /// opened goes.
+    Press,
 }
 
 #[derive(Clone, Debug)]
@@ -122,6 +129,15 @@ pub enum HostEvent {
     },
     DesktopMonitor(DesktopMonitorEvent),
     TaskbarMonitor(crate::tray_anchor::Anchor),
+    /// The pointer rests on a reading of the taskbar monitor or on the mark
+    /// counting those it has no room for (true, `shell::taskbar_hovered`):
+    /// that reading's card or the card listing them opens, or takes the
+    /// place of the one open; or it clicked there, or the monitor went
+    /// (false). A card the pointer leaves for elsewhere goes by itself.
+    TaskbarCard(bool),
+    /// The readings the taskbar monitor has no room for changed
+    /// (`shell::taskbar_cut`).
+    TaskbarCut,
     FilesDropped(Vec<String>),
     TaskManagerReady,
     WindowPicked(WindowPickOutcome),
@@ -150,6 +166,8 @@ impl HostEvent {
             Self::TrayWarm { .. } => "argus-tray-warm",
             Self::DesktopMonitor(_) => "argus-desktop-monitor",
             Self::TaskbarMonitor(_) => "argus-taskbar-monitor",
+            Self::TaskbarCard(_) => "argus-taskbar-card",
+            Self::TaskbarCut => "argus-taskbar-cut",
             Self::FilesDropped(_) => "argus-files-dropped",
             Self::TaskManagerReady => "argus-taskmgr-ready",
             Self::WindowPicked(_) => "argus-window-picked",
@@ -164,6 +182,7 @@ impl HostEvent {
             (Self::UpdateStatus(_), Self::UpdateStatus(_))
                 | (Self::ThemeChanged { .. }, Self::ThemeChanged { .. })
                 | (Self::LanguageChanged, Self::LanguageChanged)
+                | (Self::TaskbarCut, Self::TaskbarCut)
         )
     }
 }

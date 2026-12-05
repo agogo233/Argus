@@ -35,6 +35,7 @@
   "metrics": {
     "title": "Mesures affichées",
     "desc": "Faites glisser une catégorie ou une mesure pour changer l’ordre. Avec plusieurs GPU, disques ou adaptateurs réseau, les mesures peuvent être choisies pour chaque périphérique.",
+    "taskbarDesc": "Faites glisser une catégorie ou une mesure pour changer l’ordre. Avec plusieurs GPU, disques ou adaptateurs réseau, les mesures peuvent être choisies pour chaque périphérique. Pour renommer une mesure choisie dans la barre des tâches, placez le pointeur dessus et cliquez sur ⋯ à côté.",
     "group": {
       "cpu": "CPU",
       "memory": "Mémoire",
@@ -256,6 +257,111 @@
     "opacity": {
       "title": "Opacité",
       "desc": "Opacité du texte et des tuiles du moniteur ; la fenêtre ne dessine pas de fond, la barre des tâches reste donc visible."
+    },
+    "format": {
+      "title": "Format des valeurs",
+      "desc": "Façon dont le moniteur de barre des tâches écrit les valeurs ; le moniteur de bureau n’est pas modifié.",
+      "standard": {
+        "title": "Standard",
+        "desc": "Comme sur le moniteur de bureau"
+      },
+      "compact": {
+        "title": "Compact",
+        "desc": "Débits avec la seule initiale de l’unité"
+      },
+      "steady": {
+        "title": "Stable",
+        "desc": "Moyenne des 3 dernières mesures"
+      },
+      "custom": "Personnalisé",
+      "unfold": "Afficher les options",
+      "fold": "Masquer les options",
+      "brief": {
+        "title": "Écriture des débits",
+        "desc": "La forme courte omet B et /s et ne garde que l’initiale de l’unité."
+      },
+      "megabytes": {
+        "title": "Plus petite unité des débits",
+        "desc": "Avec {unit}, les débits inférieurs à 1 {unit} s’affichent aussi en {unit}.",
+        "auto": "Automatique"
+      },
+      "decimals": {
+        "title": "Décimales",
+        "desc": "Décimales des pourcentages, températures et débits ; Automatique reprend le moniteur de bureau.",
+        "auto": "Automatique",
+        "none": "0",
+        "one": "1"
+      },
+      "percent": {
+        "title": "Signe pour cent",
+        "desc": "Masqué, les pourcentages s’affichent comme de simples nombres.",
+        "show": "Afficher",
+        "hide": "Masquer"
+      },
+      "average": {
+        "title": "Lissage",
+        "desc": "Affiche la moyenne des dernières mesures ; les mesures, les seuils et l’historique ne changent pas.",
+        "off": "Désactivé",
+        "two": "Moyenne de 2",
+        "three": "Moyenne de 3"
+      },
+      "summary": {
+        "brief": "Débits courts",
+        "megabytes": "Au moins {unit}",
+        "whole": "Nombres entiers",
+        "tenths": "1 décimale",
+        "bare": "Sans signe %"
+      }
+    },
+    "name": {
+      "open": "Renommer dans la barre des tâches",
+      "label": "Nom dans la barre des tâches",
+      "hint": "Uniquement pour le moniteur de barre des tâches, {max} caractères au plus. Laissez vide pour utiliser le nom par défaut.",
+      "preview": "Aperçu",
+      "reset": "Rétablir le nom par défaut",
+      "shown": "« {name} »"
+    },
+    "cut": {
+      "title": {
+        "one": "Pas de place dans la barre des tâches pour {count} autre mesure",
+        "many": "Pas de place dans la barre des tâches pour {count} autres mesures",
+        "other": "Pas de place dans la barre des tâches pour {count} autres mesures"
+      },
+      "hint": "Clic droit pour réorganiser ou retirer des mesures",
+      "note": {
+        "one": "Pas de place dans la barre des tâches : {count} mesure en pointillés n’est pas affichée",
+        "many": "Pas de place dans la barre des tâches : {count} mesures en pointillés ne sont pas affichées",
+        "other": "Pas de place dans la barre des tâches : {count} mesures en pointillés ne sont pas affichées"
+      },
+      "tag": "Non affichée"
+    },
+    "detail": {
+      "stat": {
+        "temperature": "Température",
+        "clock": "Fréquence",
+        "power": "Puissance",
+        "used": "Utilisée",
+        "available": "Disponible",
+        "committed": "Validée",
+        "memory": "Mémoire",
+        "read": "Lecture",
+        "write": "Écriture",
+        "connection": "Connexion",
+        "kind": "Type",
+        "link": "Vitesse"
+      },
+      "received": "Réception",
+      "sent": "Envoi",
+      "busiestDisk": "Le plus actif : {disk}",
+      "rest": {
+        "one": "{count} autre processus",
+        "many": "{count} autres processus",
+        "other": "{count} autres processus"
+      },
+      "idle": "Aucun processus ne l’utilise",
+      "more": "Plus d’actions",
+      "performance": "Ouvrir dans Performances",
+      "history": "Voir l’historique"
     }
   },
   "planned": {

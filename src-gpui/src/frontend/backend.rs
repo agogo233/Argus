@@ -33,6 +33,7 @@ pub(in crate::frontend) fn polled(command: &str) -> bool {
             | "history_usage"
             | "task_manager_status"
             | "privileged_service_status"
+            | "ai_access_status"
             | "update_status"
             | "rule_stats"
     )
@@ -339,6 +340,10 @@ impl Desktop {
                 HostEvent::TrayDismiss => self.close_tray_panel(cx),
                 HostEvent::DesktopMonitor(event) => self.desktop_monitor_event(&event, window, cx),
                 HostEvent::TaskbarMonitor(anchor) => self.taskbar_monitor_event(anchor, window, cx),
+                HostEvent::TaskbarCard(open) => self.taskbar_card(open, window, cx),
+                // The card of the readings with no room and the monitor's
+                // panel list them anew.
+                HostEvent::TaskbarCut => self.refresh_tray(cx),
                 HostEvent::TrayWarm { soon } => self.schedule_tray_warm(soon, window, cx),
                 HostEvent::FilesDropped(paths) => {
                     changed = true;
@@ -456,8 +461,10 @@ impl Desktop {
                             cx,
                         );
                         this.history_sampled(window, cx);
-                        this.refresh_tray(cx);
+                        // The monitors first: the card of the readings the
+                        // taskbar monitor has no room for shows its values.
                         this.refresh_monitors(cx);
+                        this.refresh_tray(cx);
                         super::trace_work("snapshot", None, started);
                         // Pick up the newest source sequence without accumulating a UI queue.
                         this.notifications(window, cx);
@@ -1538,14 +1545,13 @@ impl Desktop {
                 // list, with Ctrl too besides those picked.
                 self.process.last_select = None;
                 let action = if m.shift && self.nav.page == Page::Processes {
-                    FrontendAction::Pick(picks::Pick::Range(key, m.control))
+                    FrontendAction::Pick(picks::Pick::Range(key.clone(), m.control))
                 } else {
-                    FrontendAction::Select(key)
+                    FrontendAction::Select(key.clone())
                 };
                 self.act(action, window, cx);
-                if let Some(table) = &self.table_chrome.table {
-                    table.update(cx, |state, cx| state.scroll_to_row(index, cx));
-                }
+                // As little as shows the row, as the table's own keys scroll.
+                self.bring_into_view(key, ScrollStrategy::Nearest, cx);
             }
             cx.stop_propagation();
             return;
@@ -1689,7 +1695,12 @@ impl Desktop {
     /// Puts `value` on the clipboard and confirms it by `what` it is. Fixture
     /// input must not overwrite the user's clipboard: the text goes to
     /// `inspectLayout.lastCopy` instead.
-    fn copy_text(&mut self, value: String, what: String, cx: &mut Context<Self>) {
+    pub(in crate::frontend) fn copy_text(
+        &mut self,
+        value: String,
+        what: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.options.fixture.is_some() {
             self.trace.last_copy = Some(value);
         } else {

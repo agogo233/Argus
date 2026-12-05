@@ -39,10 +39,13 @@ mod classic;
 mod classic_tests;
 
 use super::taskbar_draw::{
-    Group, Layout, Look, PaintScratch, Painter, Reserve, lay_out_column, lay_out_within,
+    Group, Layout, Look, PaintScratch, Painter, Reserve, Spot, lay_out_column, lay_out_within,
+    span_of,
 };
+// The drawing has a `Target` of its own: what it draws into.
 use super::tray_anchor::Edge;
 use crate::settings::TaskbarPlace;
+use argus_view_logic::taskbar_layout::Target;
 use classic::ClassicSpace;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -51,9 +54,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -80,6 +85,15 @@ pub(crate) enum Action {
     Warm = 3,
     /// The right button went down on the monitor.
     Press = 4,
+    /// The pointer rests on a reading of the monitor or on the mark after
+    /// them, or, resting there already, moved to another (`hovered`): the
+    /// reading's card, or the readings with no room, may show.
+    Rest = 5,
+    /// The monitor went from under the pointer: what resting there opened
+    /// goes at once.
+    Leave = 6,
+    /// The readings the monitor has no room for changed (`cut`).
+    Cut = 7,
 }
 
 impl Action {
@@ -89,6 +103,9 @@ impl Action {
             2 => Action::Context,
             3 => Action::Warm,
             4 => Action::Press,
+            5 => Action::Rest,
+            6 => Action::Leave,
+            7 => Action::Cut,
             _ => return None,
         })
     }
@@ -102,13 +119,66 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 /// While it shows: the display chosen for it (empty for the primary one)
 /// and whether the primary display's taskbar stands in for that display's.
 static ON: Mutex<Option<(String, bool)>> = Mutex::new(None);
+/// The readings the monitor has no room for, by their keys (`Cell::key`),
+/// while it is on a taskbar: all of them when none fits.
+static CUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The edge of the primary display a test's stand-in taskbars are on.
 static TEST_EDGE: Mutex<Edge> = Mutex::new(Edge::Bottom);
+/// How long a test's stand-in taskbars are along their edge, logical
+/// pixels; none for as long as the display, at most 1280.
+static TEST_LENGTH: Mutex<Option<i32>> = Mutex::new(None);
 
 /// Puts a test's stand-in taskbars on another edge of the primary display;
 /// they are made again there at the monitor's next look.
 pub(crate) fn set_test_edge(edge: Edge) {
     *TEST_EDGE.lock().unwrap() = edge;
+}
+
+/// Makes a test's stand-in taskbars `length` logical pixels long, or as
+/// long as they were for none, at the monitor's next look.
+pub(crate) fn set_test_length(length: Option<i32>) {
+    *TEST_LENGTH.lock().unwrap() = length;
+}
+
+/// The readings the monitor has no room for (`CUT`).
+pub(crate) fn cut() -> Vec<String> {
+    CUT.lock().unwrap().clone()
+}
+
+/// What the pointer rests on: a reading or the mark after them, and the
+/// room it takes on screen, physical pixels (left, top, right, bottom).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hovered {
+    pub target: Target,
+    pub rect: [i32; 4],
+}
+
+/// What the pointer last rested on, while it stays on the monitor.
+static HOVERED: Mutex<Option<Hovered>> = Mutex::new(None);
+/// Where the readings shown and the mark lie in the monitor's window
+/// (`Layout::spots`), while it shows.
+static SPOTS: Mutex<Vec<Spot>> = Mutex::new(Vec::new());
+
+/// What the pointer rests on (`Action::Rest`), while it stays there.
+pub(crate) fn hovered() -> Option<Hovered> {
+    HOVERED.lock().unwrap().clone()
+}
+
+/// The room `target` takes on screen, physical pixels (left, top, right,
+/// bottom), while the monitor shows it: what a test's card opens beside, as
+/// the pointer resting there would open it.
+pub(crate) fn spot(target: &Target) -> Option<[i32; 4]> {
+    let [x, y, ..] = shown_rect()?;
+    let [left, top, right, bottom] = span_of(&SPOTS.lock().unwrap(), target)?;
+    Some([x + left, y + top, x + right, y + bottom])
+}
+
+/// A point of a window's client area from a pointer message's `LPARAM`.
+fn point(l: LPARAM) -> [i32; 2] {
+    [
+        i32::from((l.0 & 0xffff) as u16 as i16),
+        i32::from(((l.0 >> 16) & 0xffff) as u16 as i16),
+    ]
 }
 
 pub(crate) fn shown_rect() -> Option<[i32; 4]> {
@@ -188,6 +258,7 @@ impl Monitor {
                 LIVE.store(false, Ordering::Relaxed);
                 *SHOWN.lock().unwrap() = None;
                 *ON.lock().unwrap() = None;
+                CUT.lock().unwrap().clear();
                 *worker.done.0.lock().unwrap() = true;
                 worker.done.1.notify_all();
             })?;
@@ -282,6 +353,8 @@ struct Worker {
     /// change.
     stand_ins: Vec<(String, HWND)>,
     stand_in_edge: Edge,
+    /// How long the stand-ins were made, logical pixels (`TEST_LENGTH`).
+    stand_in_length: Option<i32>,
     window: Option<HWND>,
     painter: Option<Painter>,
     scratch: PaintScratch,
@@ -294,6 +367,11 @@ struct Worker {
     light: bool,
     hover: bool,
     tracking: bool,
+    /// The pointer rested on the monitor since it came: a card opened, and
+    /// the next reading's opens at once as the pointer moves there.
+    resting: bool,
+    /// The reading, or the mark, under the pointer.
+    under: Option<Target>,
     classic: ClassicSpace,
     /// How wide the capsules' values have been lately.
     reserve: Reserve,
@@ -475,11 +553,15 @@ unsafe extern "system" fn window_procedure(
         // A click leaves the active window active, as on the tray icon.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
-            with_worker(|worker| worker.pointer_moved(hwnd));
+            with_worker(|worker| worker.pointer_moved(hwnd, point(l)));
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
             with_worker(|worker| worker.pointer_left());
+            LRESULT(0)
+        }
+        WM_MOUSEHOVER => {
+            with_worker(|worker| worker.rested(hwnd, point(l)));
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -566,6 +648,7 @@ impl Worker {
             host: None,
             stand_ins: Vec::new(),
             stand_in_edge: Edge::Bottom,
+            stand_in_length: None,
             window: None,
             painter: None,
             scratch: PaintScratch::default(),
@@ -577,6 +660,8 @@ impl Worker {
             light: super::taskbar_light(),
             hover: false,
             tracking: false,
+            resting: false,
+            under: None,
             classic: ClassicSpace::default(),
             reserve: Reserve::default(),
             shell_flags: None,
@@ -599,6 +684,7 @@ impl Worker {
     /// active.
     fn stand_ins(&mut self) -> &[(String, HWND)] {
         let edge = *TEST_EDGE.lock().unwrap();
+        let length = *TEST_LENGTH.lock().unwrap();
         let displays = if super::displays::testing() {
             super::displays::displays()
         } else {
@@ -614,6 +700,7 @@ impl Worker {
             .collect::<Vec<_>>();
         let current = self.stand_ins.len() == keys.len().max(1)
             && self.stand_in_edge == edge
+            && self.stand_in_length == length
             && self.stand_ins.iter().all(|(_, window)| alive(*window))
             && self
                 .stand_ins
@@ -637,10 +724,13 @@ impl Worker {
         let px = |logical: f32| (logical * scale).round() as i32;
         let whole = info.rcMonitor;
         let vertical = matches!(edge, Edge::Left | Edge::Right);
+        let along = |display: i32, most: f32| {
+            length.map_or(display.min(px(most)), |length| px(length as f32))
+        };
         let (width, height) = if vertical {
-            (px(48.), (whole.bottom - whole.top).min(px(900.)))
+            (px(48.), along(whole.bottom - whole.top, 900.))
         } else {
-            ((whole.right - whole.left).min(px(1280.)), px(48.))
+            (along(whole.right - whole.left, 1280.), px(48.))
         };
         // The tray: at the right end of a horizontal stand-in, at the bottom
         // of a vertical one. A vertical one also has the shell's hidden
@@ -653,6 +743,7 @@ impl Worker {
         };
         let start = [0, height / 2 - px(90.), width, px(33.)];
         self.stand_in_edge = edge;
+        self.stand_in_length = length;
         let keys = if keys.is_empty() {
             vec![String::new()]
         } else {
@@ -869,6 +960,19 @@ impl Worker {
         self.hide();
         self.classic = ClassicSpace::default();
         self.painter = None;
+        self.set_cut(&[]);
+    }
+
+    /// The readings the monitor has no room for changed: the interface
+    /// lists them anew.
+    fn set_cut(&self, cut: &[String]) {
+        let mut held = CUT.lock().unwrap();
+        if held.as_slice() == cut {
+            return;
+        }
+        *held = cut.to_vec();
+        drop(held);
+        self.ask(Action::Cut);
     }
 
     /// Hide the monitor while the current taskbar has no room. Its painter
@@ -890,8 +994,15 @@ impl Worker {
         self.reserve_dirty_until = None;
         self.last_layout_at = None;
         self.last_geometry = None;
-        self.hover = false;
+        // Gone from under the pointer: what it opened by resting there goes.
+        if std::mem::take(&mut self.hover) {
+            self.ask(Action::Leave);
+        }
         self.tracking = false;
+        self.resting = false;
+        self.under = None;
+        *HOVERED.lock().unwrap() = None;
+        SPOTS.lock().unwrap().clear();
         self.shown(None);
     }
 
@@ -1072,9 +1183,18 @@ impl Worker {
             Some((layout, at))
         });
         let Some((layout, at)) = found else {
+            // No room for a reading: every one is cut.
+            let all = state
+                .groups
+                .iter()
+                .filter_map(|group| group.cells.first())
+                .map(|cell| cell.key.clone())
+                .collect::<Vec<_>>();
+            self.set_cut(&all);
             self.hide();
             return;
         };
+        self.set_cut(&layout.cut);
         let Some(window) = self.attach(host) else {
             self.classic.restore();
             return;
@@ -1107,6 +1227,7 @@ impl Worker {
         }
         if layout != self.layout || self.image.is_empty() {
             self.layout = layout;
+            *SPOTS.lock().unwrap() = self.layout.spots.clone();
             self.draw(window, scale);
         }
         self.shown(rect_of(window));
@@ -1150,18 +1271,29 @@ impl Worker {
         }
     }
 
-    /// The pointer moved over the monitor: it lights up until the pointer
-    /// leaves, and the panel's window is made ahead of a right click.
-    fn pointer_moved(&mut self, window: HWND) {
+    /// The pointer moved over the monitor, to `at` in its window: it lights
+    /// up until the pointer leaves, the panel's window is made ahead of a
+    /// right click, and once the pointer rests there for the system's hover
+    /// time the card of what it rests on may show (`rested`). After that,
+    /// moving to another reading shows that one's card at once.
+    fn pointer_moved(&mut self, window: HWND, at: [i32; 2]) {
+        let under = self.layout.at(at[0], at[1]).cloned();
+        if under != self.under {
+            self.under = under;
+            if self.resting {
+                self.note_hovered(window);
+                self.ask(Action::Rest);
+            }
+        }
         if self.tracking {
             return;
         }
         unsafe {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
+                dwFlags: TME_LEAVE | TME_HOVER,
                 hwndTrack: window,
-                dwHoverTime: 0,
+                dwHoverTime: HOVER_DEFAULT,
             };
             self.tracking = TrackMouseEvent(&mut track).is_ok();
         }
@@ -1170,9 +1302,41 @@ impl Worker {
         self.ask(Action::Warm);
     }
 
+    /// The pointer rested at `at` for the system's hover time.
+    fn rested(&mut self, window: HWND, at: [i32; 2]) {
+        self.under = self.layout.at(at[0], at[1]).cloned();
+        self.resting = true;
+        self.note_hovered(window);
+        self.ask(Action::Rest);
+    }
+
+    /// Notes what the pointer is on, and where on screen (`hovered`).
+    fn note_hovered(&self, window: HWND) {
+        let origin = rect_of(window).map_or([0, 0], |rect| [rect[0], rect[1]]);
+        let hovered = self.under.as_ref().and_then(|target| {
+            let [left, top, right, bottom] = self.layout.span(target)?;
+            Some(Hovered {
+                target: target.clone(),
+                rect: [
+                    origin[0] + left,
+                    origin[1] + top,
+                    origin[0] + right,
+                    origin[1] + bottom,
+                ],
+            })
+        });
+        *HOVERED.lock().unwrap() = hovered;
+    }
+
+    /// The pointer left the monitor. A card it opened stays while the
+    /// pointer goes over to it, and watches the pointer itself
+    /// (`Desktop::watch_monitor_card`).
     fn pointer_left(&mut self) {
         self.tracking = false;
         self.hover = false;
+        self.resting = false;
+        self.under = None;
+        *HOVERED.lock().unwrap() = None;
         self.redraw();
     }
 

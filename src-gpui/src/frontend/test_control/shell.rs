@@ -89,6 +89,48 @@ impl Desktop {
                 "no taskbar edge {edge}"
             );
         }
+        // How long the stand-in taskbars are along their edge, logical
+        // pixels (null for as long as before): too short a one leaves the
+        // monitor room for only some of its readings.
+        if let Some(length) = control.get("taskbarLength") {
+            let length = length.as_i64().map(|length| length.clamp(200, 4000) as i32);
+            crate::shell::set_test_taskbar_length(length);
+        }
+        // A card of the taskbar monitor, as the pointer resting there opens
+        // it: on a reading (its key as saved, "cpu" or "disk@…") or on the
+        // mark counting the readings with no room (true); false sends it
+        // away, as a click there does.
+        match control.get("taskbarCard") {
+            Some(Value::Bool(false)) => self.taskbar_card(false, window, cx),
+            Some(Value::Bool(true)) => {
+                self.rest_on_taskbar(crate::shell::TaskbarTarget::More, window, cx)
+            }
+            Some(Value::String(reading)) => self.rest_on_taskbar(
+                crate::shell::TaskbarTarget::Reading(reading.clone()),
+                window,
+                cx,
+            ),
+            Some(other) => panic!("no taskbar card {other}"),
+            None => {}
+        }
+        // A card of the desktop monitor, as the pointer resting on a group
+        // opens it beside the monitor: on the group whose first reading is
+        // this one (its key as saved, "cpu" or "gpu@…"); false sends it
+        // away, as a press on the monitor does.
+        match control.get("desktopCard") {
+            Some(Value::Bool(false)) => self.desk_card(false, window, cx),
+            Some(Value::String(reading)) => assert!(
+                self.rest_on_desk(reading.clone(), window, cx),
+                "no desktop monitor group {reading}"
+            ),
+            Some(other) => panic!("no desktop card {other}"),
+            None => {}
+        }
+        // The menu of an application in a reading's card, by its place in
+        // the list, as its "⋯" opens it; null closes it.
+        if let Some(row) = control.get("taskbarCardMenu") {
+            self.open_detail_menu(row.as_u64().map(|row| row as usize), cx);
+        }
         if let Some(change) = control.get("taskbarMonitor")
             && let Ok(patch) =
                 serde_json::from_value::<crate::settings::TaskbarMonitorPatch>(change.clone())

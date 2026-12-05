@@ -21,6 +21,11 @@ impl Desktop {
             self.perf.history.release_detached();
             self.perf.history_parked.release_detached();
         }
+        // The taskbar name box is the components page's: another page (a
+        // key can switch with it open) leaves the name as it was.
+        if self.nav.page != Page::Components {
+            self.monitors.naming = None;
+        }
         match self.nav.page {
             Page::Processes => {
                 if self.snapshot.is_none() {
@@ -765,10 +770,8 @@ impl Desktop {
         self.reveal_details();
         self.process.last_select = None;
         self.act(FrontendAction::Select(identity.clone()), window, cx);
-        if let Some(index) = self.process.rows.iter().position(|row| row.key == identity)
-            && let Some(table) = &self.table_chrome.table
-        {
-            table.update(cx, |state, cx| state.scroll_to_row(index, cx));
-        }
+        // In the middle of the list, clear of the headings held at its top;
+        // a row that shows already stays where it is.
+        self.bring_into_view(identity, ScrollStrategy::Center, cx);
     }
 }

@@ -171,9 +171,10 @@ impl From<TrayMenu> for String {
 }
 
 pub use argus_core::monitors::{
-    DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit, MONITOR_OPACITIES,
-    Metric, Reading, TaskbarMonitor, TaskbarPlace, TaskbarSize, TaskbarStyle, Thresholds,
-    lenient_metrics, lenient_monitor, lenient_order,
+    Decimals, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit, MAX_AVERAGE,
+    MAX_TASKBAR_NAME, MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor, TaskbarPlace,
+    TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, lenient_metrics, lenient_monitor,
+    lenient_order, taskbar_name, taskbar_names,
 };
 
 /// Which releases count as updates.
@@ -255,6 +256,9 @@ pub struct Settings {
     pub history_processes: u32,
     /// Opt-in CPU sensors; an explicit enable action prepares PawnIO if needed.
     pub kernel_sensors: bool,
+    /// Answer AI clients' read-only questions (`argus --mcp`) over the
+    /// user's local pipe; off, the pipe does not exist.
+    pub ai_access: bool,
     /// Check for updates in the background.
     pub update_check: bool,
     /// Say in a Windows notification that an update waits while the window
@@ -302,6 +306,7 @@ impl Default for Settings {
             history_record: RecordGroups::default(),
             history_processes: Recording::default().processes,
             kernel_sensors: false,
+            ai_access: false,
             update_check: false,
             update_notify: true,
             update_channel: UpdateChannel::default(),
@@ -443,6 +448,8 @@ impl Settings {
             self.taskbar_monitor.opacity = 100;
         }
         self.taskbar_monitor.rows = self.taskbar_monitor.rows.clamp(1, 2);
+        self.taskbar_monitor.format = self.taskbar_monitor.format.sanitized();
+        self.taskbar_monitor.names = taskbar_names(&self.taskbar_monitor.names);
         // A hand edit to a limit: values that cannot be used, holds on offer
         // nowhere.
         self.thresholds = std::mem::take(&mut self.thresholds).sanitized();
@@ -727,6 +734,26 @@ mod tests {
         sparse.taskbar_monitor.rows = 1;
         sparse.taskbar_monitor.colored = true;
         sparse.taskbar_monitor.opacity = 60;
+        sparse.taskbar_monitor.format.average = 3;
+        sparse
+            .taskbar_monitor
+            .names
+            .insert("cpuTemperature".into(), "CPU 温度".into());
+        let written: serde_json::Value = serde_json::from_slice(&saved(&sparse).unwrap()).unwrap();
+        assert_eq!(
+            written["taskbarMonitor"]["format"],
+            serde_json::json!({ "average": 3 })
+        );
+        assert_eq!(
+            written["taskbarMonitor"]["names"],
+            serde_json::json!({ "cpuTemperature": "CPU 温度" })
+        );
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&saved(&Settings::default()).unwrap())
+                .unwrap()
+                .pointer("/taskbarMonitor/names")
+                .is_none()
+        );
         let restored: Settings = serde_json::from_slice(&saved(&sparse).unwrap()).unwrap();
         assert_eq!(restored.taskbar_monitor, sparse.taskbar_monitor);
         // Everything round-trips.
@@ -762,6 +789,14 @@ mod tests {
                 opacity: 70,
                 display: r"\\?\DISPLAY#ACM0001#5&1&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
                     .into(),
+                format: ValueFormat {
+                    brief: true,
+                    megabytes: true,
+                    decimals: Decimals::None,
+                    bare: true,
+                    average: 2,
+                },
+                names: std::collections::BTreeMap::from([("gpuTemperature".into(), "显卡".into())]),
             },
             ..Settings::default()
         };
@@ -1009,6 +1044,17 @@ mod tests {
         let mut tb_state = TaskbarMonitor::default();
         taskbar.apply(&mut tb_state);
         assert!(tb_state.enabled && tb_state.colored && tb_state.rows == 2);
+        // Names replace those saved, cut as kept.
+        tb_state.names.insert("memory".into(), "RAM".into());
+        TaskbarMonitorPatch {
+            names: Some([("cpu".to_owned(), " 处理器 ".to_owned())].into()),
+            ..Default::default()
+        }
+        .apply(&mut tb_state);
+        assert_eq!(
+            tb_state.names,
+            [("cpu".to_owned(), "处理器".to_owned())].into()
+        );
     }
 
     #[test]

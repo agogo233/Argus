@@ -35,6 +35,7 @@ use crate::{
 };
 
 use crate::tray_anchor;
+pub(crate) use argus_view_logic::taskbar_layout::Target as TaskbarTarget;
 pub use foreground::{
     dismiss_on_foreground, follow_visibility, open_url, resync_visibility, show_main,
     started_hidden, toggle_main, window_state,
@@ -47,7 +48,7 @@ pub(crate) use tray_anchor::Anchor;
 
 use foreground::unhook_foreground;
 use gdi_icon::NativeTray;
-use main_wndproc::{anchor_around, taskbar_created_message};
+use main_wndproc::{anchor_around, anchor_beside, taskbar_created_message};
 
 pub(super) const TRAY_MESSAGE: u32 = WM_APP + 82;
 
@@ -67,6 +68,9 @@ struct ShellRuntime {
     pub(super) right_press: Mutex<Option<Instant>>,
     pub(super) card_due: Mutex<Option<Anchor>>,
     pub(super) card_open: AtomicBool,
+    /// The card of the readings the taskbar monitor has no room for was
+    /// asked for, and not sent away since.
+    pub(super) taskbar_card: AtomicBool,
     pub(super) tray_delay: OnceLock<Option<Duration>>,
     pub(super) active_app: AtomicIsize,
     pub(super) active_app_hook: AtomicIsize,
@@ -97,6 +101,7 @@ impl ShellRuntime {
             right_press: Mutex::new(None),
             card_due: Mutex::new(None),
             card_open: AtomicBool::new(false),
+            taskbar_card: AtomicBool::new(false),
             tray_delay: OnceLock::new(),
             active_app: AtomicIsize::new(0),
             active_app_hook: AtomicIsize::new(0),
@@ -448,6 +453,23 @@ pub fn set_test_taskbar_edge(edge: &str) -> bool {
     true
 }
 
+/// Makes a test instance's stand-in taskbars `length` logical pixels long
+/// along their edge, or as long as before for none, and the taskbar monitor
+/// looks for its room on them again.
+pub fn set_test_taskbar_length(length: Option<i32>) {
+    taskbar::set_test_length(length);
+    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+        monitor.look();
+    }
+}
+
+/// The readings the taskbar monitor has no room for, by their keys as
+/// saved, in its order: all of them while none fits, none while it is not
+/// on a taskbar.
+pub fn taskbar_cut() -> Vec<String> {
+    taskbar::cut()
+}
+
 /// New readings for the taskbar monitor, one group per metric it shows.
 pub fn set_taskbar_readings(groups: Vec<TaskbarGroup>) {
     if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
@@ -458,19 +480,73 @@ pub fn set_taskbar_readings(groups: Vec<TaskbarGroup>) {
 /// Where the taskbar monitor's panel opens: over the monitor, as a tray
 /// flyout over the tray icon; none while the monitor does not show.
 pub fn taskbar_monitor_anchor() -> Option<Anchor> {
-    let [left, top, right, bottom] = taskbar::shown_rect()?;
-    Some(anchor_around(RECT {
-        left,
-        top,
-        right,
-        bottom,
-    }))
+    taskbar::shown_rect().map(anchor_of)
 }
 
 /// The taskbar monitor's window on screen, physical pixels (left, top,
 /// right, bottom), while it shows.
 pub fn taskbar_monitor_rect() -> Option<[i32; 4]> {
     taskbar::shown_rect()
+}
+
+/// What the pointer rests on in the taskbar monitor (a reading or the mark
+/// counting those cut), and where the card about it opens: beside it, as a
+/// tray flyout beside the tray icon.
+pub fn taskbar_hovered() -> Option<(TaskbarTarget, Anchor)> {
+    let hovered = taskbar::hovered()?;
+    Some((hovered.target, anchor_of(hovered.rect)))
+}
+
+/// Where the card about `target` opens while the taskbar monitor shows
+/// it, as if the pointer rested there: for tests, whose instances do not
+/// receive the system's pointer (`taskbarCard`).
+pub fn taskbar_spot(target: &TaskbarTarget) -> Option<Anchor> {
+    taskbar::spot(target).map(anchor_of)
+}
+
+fn anchor_of(rect: [i32; 4]) -> Anchor {
+    anchor_around(rect_of(rect))
+}
+
+/// What the pointer rests on in the desktop monitor (a group, by its first
+/// reading's key), and where the card about it opens: beside the monitor,
+/// level with the group.
+pub fn desk_hovered() -> Option<(String, Anchor)> {
+    let hovered = desk::hovered()?;
+    Some((hovered.reading.clone(), anchor_beside_desk(&hovered)))
+}
+
+/// Where the card of the desktop monitor's group whose first reading is
+/// `reading` opens while the monitor shows it, as if the pointer rested
+/// there: for tests (`desktopCard`).
+pub fn desk_spot(reading: &str) -> Option<Anchor> {
+    desk::spot(reading).map(|placed| anchor_beside_desk(&placed))
+}
+
+/// The desktop monitor's client area on screen, physical pixels (left,
+/// top, right, bottom), while it shows.
+pub fn desk_monitor_rect() -> Option<[i32; 4]> {
+    desk::shown_rect()
+}
+
+fn anchor_beside_desk(placed: &desk::Placed) -> Anchor {
+    anchor_beside(rect_of(placed.part), rect_of(placed.window))
+}
+
+fn rect_of([left, top, right, bottom]: [i32; 4]) -> RECT {
+    RECT {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+/// Where the pointer is on screen, physical pixels.
+pub fn cursor() -> [i32; 2] {
+    let mut point = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut point) };
+    [point.x, point.y]
 }
 
 /// The display the taskbar monitor was put on (empty for the primary one)
