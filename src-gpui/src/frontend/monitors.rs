@@ -12,6 +12,7 @@ use crate::settings::{
 use argus_view_logic::units::ByteUnit;
 use argus_view_logic::value_format::PRESETS;
 use desk::{Curve, Drawn};
+use std::collections::BTreeSet;
 
 mod desk;
 
@@ -197,6 +198,8 @@ pub(in crate::frontend) struct Monitors {
     format_previews: Option<(u64, Vec<Option<Arc<RenderImage>>>)>,
     /// The components page shows the choices of a format of one's own.
     pub(in crate::frontend) format_open: bool,
+    /// Bytes per second per unit when the cached threshold inputs were filled.
+    pub(in crate::frontend) threshold_rate_scale: Option<f64>,
     /// The values the taskbar monitor was last given, for a test's checks.
     taskbar_values: Vec<Vec<String>>,
     /// The names the taskbar monitor was last given, for a test's checks:
@@ -210,6 +213,9 @@ pub(in crate::frontend) struct Monitors {
     /// That reading on the taskbar under the name typed so far, and what it
     /// was drawn for.
     name_preview: Option<(u64, Option<Arc<RenderImage>>)>,
+    /// The taskbar monitor with its text in the family the font dialog
+    /// shows (`font_preview`), and what it was drawn for.
+    font_preview: Option<(u64, Option<Arc<RenderImage>>)>,
 }
 
 /// A reading the taskbar monitor shows, as the card of those it has no
@@ -225,11 +231,17 @@ pub(in crate::frontend) struct TaskbarRow {
 }
 
 impl TaskbarRow {
-    fn of(gauge: &Gauge) -> Self {
+    /// `gauge` as the taskbar shows it, its pair of rates the other way up
+    /// where `swapped` names it.
+    fn of(gauge: &Gauge, swapped: &BTreeSet<String>) -> Self {
+        let key = gauge.reading.text();
+        let mut parts = gauge.parts.iter().collect::<Vec<_>>();
+        if swapped.contains(&key) {
+            parts.reverse();
+        }
         // A pair's rates each after its mark ("↓ 1.2 MB/s  ↑ 349 KB/s").
-        let value = gauge
-            .parts
-            .iter()
+        let value = parts
+            .into_iter()
             .map(|part| {
                 if part.mark.is_empty() {
                     part.text.clone()
@@ -258,6 +270,30 @@ pub(in crate::frontend) fn taskbar_ground(light: bool) -> Hsla {
         a: 1.,
     }
     .into()
+}
+
+/// The monitor's format `format` for the previews: as the latest sample
+/// alone.
+fn preview_format(format: &ValueFormat) -> ValueFormat {
+    ValueFormat {
+        average: 1,
+        ..*format
+    }
+}
+
+/// `groups` as the taskbar monitor would draw them in `look`, their text in
+/// `family` (`crate::shell::taskbar_preview`), as an image for the window.
+fn taskbar_image(
+    groups: &[crate::shell::TaskbarGroup],
+    look: crate::shell::TaskbarLook,
+    family: &str,
+    light: bool,
+    scale: f32,
+) -> Option<Arc<RenderImage>> {
+    let (width, height, pixels) =
+        crate::shell::taskbar_preview(groups, look, family, light, scale)?;
+    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
 /// A reading being given a name of its own on the taskbar: which, as saved
@@ -704,6 +740,7 @@ impl Desktop {
         crate::shell::clear_preview_painter();
         if !keep_page_previews {
             self.monitors.name_preview = None;
+            self.monitors.font_preview = None;
             release_page_previews(
                 &mut self.monitors.page_previews,
                 self.monitors.main_window,
@@ -833,11 +870,12 @@ impl Desktop {
             self.monitors.recent = Recent::default();
             return;
         }
-        let (metrics, curves, format, names) = (
+        let (metrics, curves, format, names, swapped) = (
             taskbar.metrics.clone(),
             taskbar.style == TaskbarStyle::Curves,
             taskbar.format,
             taskbar.names.clone(),
+            taskbar.swapped.clone(),
         );
         let mut shown = self.monitor_gauges(&metrics);
         write_values(
@@ -848,8 +886,15 @@ impl Desktop {
         );
         // Only curves need the readings' recent values.
         let timeline = curves.then_some(&self.charts.timeline);
-        let groups = with_names(taskbar_groups(&shown, timeline), &shown, &names);
-        self.monitors.taskbar_rows = shown.iter().map(TaskbarRow::of).collect();
+        let groups = with_swapped(
+            with_names(taskbar_groups(&shown, timeline), &shown, &names),
+            &shown,
+            &swapped,
+        );
+        self.monitors.taskbar_rows = shown
+            .iter()
+            .map(|gauge| TaskbarRow::of(gauge, &swapped))
+            .collect();
         if self.options.test {
             self.monitors.taskbar_values = shown
                 .iter()
@@ -866,7 +911,7 @@ impl Desktop {
                 })
                 .collect();
         }
-        crate::shell::set_taskbar_readings(groups);
+        crate::shell::set_taskbar_readings(groups, format);
     }
 
     /// The readings the taskbar monitor has no room for, in its order, as
@@ -1101,6 +1146,56 @@ impl Desktop {
         self.tray_flyout(super::tray::Kind::Monitor, anchor, window, cx);
     }
 
+    /// The readings the taskbar previews show, and a key to what they show
+    /// of them but their values: the monitor's first two (CPU and memory
+    /// while it shows none), under their own names, the other way up as it
+    /// shows them, in its format and units.
+    fn preview_readings(&self) -> (Vec<Reading>, u64) {
+        let monitor = &self.held.settings.taskbar_monitor;
+        let mut shown = monitor.metrics.iter().take(2).cloned().collect::<Vec<_>>();
+        if shown.is_empty() {
+            shown = vec![Reading::parse("cpu"), Reading::parse("memory")]
+                .into_iter()
+                .flatten()
+                .collect();
+        }
+        let key = super::charts::hash_of((
+            shown
+                .iter()
+                .map(|reading| {
+                    let text = reading.text();
+                    let name = monitor.names.get(&text).cloned();
+                    let upside = monitor.swapped.contains(&text);
+                    (text, name, upside)
+                })
+                .collect::<Vec<_>>(),
+            (
+                preview_format(&monitor.format),
+                self.bits(),
+                ByteUnit::current().key(),
+            ),
+        ));
+        (shown, key)
+    }
+
+    /// `readings` as the taskbar monitor shows them (`preview_readings`),
+    /// written as the latest sample alone.
+    fn preview_groups(&self, readings: &[Reading]) -> Vec<crate::shell::TaskbarGroup> {
+        let monitor = &self.held.settings.taskbar_monitor;
+        let format = preview_format(&monitor.format);
+        let mut shown = self.preview_gauges(readings);
+        write_values(&mut shown, &format, &mut Recent::default(), None);
+        with_swapped(
+            with_names(
+                taskbar_groups(&shown, Some(&self.charts.timeline)),
+                &shown,
+                &monitor.names,
+            ),
+            &shown,
+            &monitor.swapped,
+        )
+    }
+
     /// The taskbar monitor's look in each style (`TASKBAR_STYLES`) at
     /// `scale`, where it could be drawn, and the taskbar's colour under it.
     /// They are drawn again only when what they show changed: the first two
@@ -1109,35 +1204,16 @@ impl Desktop {
     fn taskbar_previews(&mut self, scale: f32) -> (Vec<Option<Arc<RenderImage>>>, Hsla) {
         let monitor = &self.held.settings.taskbar_monitor;
         let light = crate::shell::taskbar_light();
-        let mut shown = monitor.metrics.iter().take(2).cloned().collect::<Vec<_>>();
-        if shown.is_empty() {
-            shown = vec![Reading::parse("cpu"), Reading::parse("memory")]
-                .into_iter()
-                .flatten()
-                .collect();
-        }
-        // Written in its format, but as the latest sample alone.
-        let format = ValueFormat {
-            average: 1,
-            ..monitor.format
-        };
-        let names = monitor.names.clone();
+        let (shown, readings) = self.preview_readings();
         let key = super::charts::hash_of((
-            shown
-                .iter()
-                .map(|reading| {
-                    let text = reading.text();
-                    let name = names.get(&text).cloned();
-                    (text, name)
-                })
-                .collect::<Vec<_>>(),
+            readings,
             String::from(monitor.size),
             monitor.rows,
             monitor.colored,
             monitor.opacity,
+            monitor.font.clone(),
             light,
             scale.to_bits(),
-            (format, self.bits(), ByteUnit::current().key()),
         ));
         let cache = &mut self.monitors.previews;
         match cache.iter().position(|(drawn, _)| *drawn == key) {
@@ -1146,18 +1222,8 @@ impl Desktop {
                 cache.insert(0, entry);
             }
             None => {
-                let mut shown = gauges(
-                    self.snapshot.as_deref(),
-                    &shown,
-                    self.bits(),
-                    &self.held.settings.thresholds,
-                );
-                write_values(&mut shown, &format, &mut Recent::default(), None);
-                let groups = with_names(
-                    taskbar_groups(&shown, Some(&self.charts.timeline)),
-                    &shown,
-                    &names,
-                );
+                let groups = self.preview_groups(&shown);
+                let monitor = &self.held.settings.taskbar_monitor;
                 let base = crate::shell::TaskbarLook::from(monitor);
                 let previews = TASKBAR_STYLES
                     .iter()
@@ -1166,10 +1232,7 @@ impl Desktop {
                             style: TaskbarStyle::from(style.to_string()),
                             ..base
                         };
-                        let (width, height, pixels) =
-                            crate::shell::taskbar_preview(&groups, look, light, scale)?;
-                        let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
-                        Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+                        taskbar_image(&groups, look, &monitor.font, light, scale)
                     })
                     .collect();
                 let cache = &mut self.monitors.previews;
@@ -1178,6 +1241,47 @@ impl Desktop {
             }
         }
         (self.monitors.previews[0].1.clone(), taskbar_ground(light))
+    }
+
+    /// The taskbar monitor in its look with its text in `family` (empty for
+    /// the default), for the font dialog: its first readings as the style
+    /// previews show them. Drawn again only when what it shows changed; the
+    /// image it replaces leaves the window's atlas at once, the last one
+    /// once the dialog has closed (`page_previews`).
+    pub(in crate::frontend) fn font_preview(
+        &mut self,
+        family: &str,
+        window: &mut Window,
+    ) -> Option<Arc<RenderImage>> {
+        let scale = window.scale_factor();
+        let monitor = &self.held.settings.taskbar_monitor;
+        let light = crate::shell::taskbar_light();
+        let look = crate::shell::TaskbarLook::from(monitor);
+        let (shown, readings) = self.preview_readings();
+        let drawn = super::charts::hash_of((
+            readings,
+            String::from(look.style),
+            String::from(look.size),
+            look.rows,
+            look.colored,
+            look.opacity,
+            family,
+            light,
+            scale.to_bits(),
+        ));
+        if let Some((key, image)) = &self.monitors.font_preview
+            && *key == drawn
+        {
+            return image.clone();
+        }
+        let groups = self.preview_groups(&shown);
+        let image = taskbar_image(&groups, look, family, light, scale);
+        let replaced = self.monitors.font_preview.replace((drawn, image.clone()));
+        if let Some((_, Some(replaced))) = replaced {
+            let _ = window.drop_image(replaced);
+            window.invalidate_render_cache();
+        }
+        image
     }
 
     /// What the taskbar monitor's panel shows.
@@ -1208,6 +1312,9 @@ impl Desktop {
         let monitor = &self.held.settings.taskbar_monitor;
         let light = crate::shell::taskbar_light();
         let bits = self.bits();
+        // The made-up rates are every adapter's: the other way up as that
+        // reading is.
+        let swapped = monitor.swapped.clone();
         let key = super::charts::hash_of((
             String::from(monitor.size),
             monitor.colored,
@@ -1216,6 +1323,8 @@ impl Desktop {
             scale.to_bits(),
             bits,
             ByteUnit::current().key(),
+            swapped.clone(),
+            monitor.font.clone(),
         ));
         if let Some((drawn, previews)) = &self.monitors.format_previews
             && *drawn == key
@@ -1228,16 +1337,14 @@ impl Desktop {
             ..crate::shell::TaskbarLook::from(monitor)
         };
         let sample = format_sample(bits);
+        let family = monitor.font.clone();
         let previews = PRESETS
             .iter()
             .map(|(_, format)| {
                 let mut shown = sample.clone();
                 write_values(&mut shown, format, &mut Recent::default(), None);
-                let groups = taskbar_groups(&shown, None);
-                let (width, height, pixels) =
-                    crate::shell::taskbar_preview(&groups, look, light, scale)?;
-                let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
-                Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+                let groups = with_swapped(taskbar_groups(&shown, None), &shown, &swapped);
+                taskbar_image(&groups, look, &family, light, scale)
             })
             .collect::<Vec<_>>();
         self.monitors.format_previews = Some((key, previews.clone()));
@@ -1273,11 +1380,17 @@ impl Desktop {
             Some(name) => names.insert(key.to_owned(), name),
             None => names.remove(key),
         };
+        let swapped = monitor.swapped.clone();
+        let family = monitor.font.clone();
         let mut shown = self.preview_gauges(&metrics);
         write_values(&mut shown, &format, &mut Recent::default(), None);
-        let mut group = with_names(taskbar_groups(&shown, None), &shown, &names)
-            .into_iter()
-            .nth(index)?;
+        let mut group = with_swapped(
+            with_names(taskbar_groups(&shown, None), &shown, &names),
+            &shown,
+            &swapped,
+        )
+        .into_iter()
+        .nth(index)?;
         // Alone, a value would go by its device's name: it goes by its
         // parameter's where a reading of its device stands before it.
         if let [cell] = group.cells.as_mut_slice()
@@ -1296,6 +1409,7 @@ impl Desktop {
             String::from(look.size),
             look.colored,
             look.opacity,
+            &family,
             light,
             scale.to_bits(),
         ));
@@ -1304,12 +1418,7 @@ impl Desktop {
         {
             return image.clone();
         }
-        let image = crate::shell::taskbar_preview(&[group], look, light, scale).and_then(
-            |(width, height, pixels)| {
-                let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
-                Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
-            },
-        );
+        let image = taskbar_image(&[group], look, &family, light, scale);
         self.monitors.name_preview = Some((drawn, image.clone()));
         image
     }
@@ -1327,7 +1436,8 @@ impl Desktop {
     /// The previews for the components page in the main window: the
     /// styles', the formats', and the taskbar's colour under them; those it
     /// no longer shows leave the window's atlas, the name box's among them
-    /// (`name_preview`), each one drawn for a name typed before.
+    /// (`name_preview`), each one drawn for a name typed before, and the font
+    /// dialog's (`font_preview`) once it has closed.
     pub(in crate::frontend) fn page_previews(&mut self, window: &mut Window) -> PagePreviews {
         self.monitors.main_window = Some(window.window_handle());
         let (styles, ground) = self.taskbar_previews(window.scale_factor());
@@ -1335,16 +1445,16 @@ impl Desktop {
         if self.monitors.naming.is_none() {
             self.monitors.name_preview = None;
         }
-        let named = self
-            .monitors
-            .name_preview
-            .as_ref()
-            .and_then(|(_, image)| image.clone());
+        if !self.choosing_taskbar_font() {
+            self.monitors.font_preview = None;
+        }
+        let dialogs = [&self.monitors.name_preview, &self.monitors.font_preview]
+            .map(|preview| preview.as_ref().and_then(|(_, image)| image.clone()));
         let previews = styles
             .iter()
             .chain(&formats)
             .cloned()
-            .chain([named])
+            .chain(dialogs)
             .collect::<Vec<_>>();
         let old = std::mem::replace(&mut self.monitors.page_previews, previews.clone());
         let mut dropped = false;
@@ -1551,11 +1661,24 @@ impl Desktop {
             // reading.
             "taskbarValues": self.monitors.taskbar_values,
             "taskbarNames": taskbar.names,
+            "taskbarSwapped": taskbar.swapped,
             // The names it was last given: a label and a parameter's name
             // per value, a list per reading.
             "taskbarLabels": self.monitors.taskbar_labels,
             // The readings it has no room for, by their keys.
             "taskbarCut": crate::shell::taskbar_cut(),
+            // What lit up under the pointer as it was last drawn: the key
+            // of a block's first reading, or true for the mark; where in
+            // its window, and each part (a block's readings' lines and the
+            // gaps between them, its tiles or capsules).
+            "taskbarLit": crate::shell::taskbar_lit().map(|(target, rect, parts)| json!({
+                "target": match target {
+                    crate::shell::TaskbarTarget::Reading(key) => json!(key),
+                    crate::shell::TaskbarTarget::More => json!(true),
+                },
+                "rect": rect,
+                "parts": parts,
+            })),
             // The box asking a reading's name on the taskbar, while open.
             "naming": self.monitors.naming.as_ref().map(|naming| json!({
                 "reading": naming.key,
@@ -1575,6 +1698,7 @@ impl Desktop {
             // The limits set on the components page, by reading.
             "thresholds": settings.thresholds,
             "taskbarDisplay": taskbar.display,
+            "taskbarFont": taskbar.font,
             "taskbarOn": crate::shell::taskbar_monitor_on().map(|(display, fallback)| json!({"display": display, "fallback": fallback})),
             "displays": crate::shell::displays::displays().iter().map(|display| display.key.clone()).collect::<Vec<_>>(),
             "taskbarPanel": self.taskbar_panel_kinds().iter().map(|kind| json!({

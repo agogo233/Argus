@@ -50,6 +50,15 @@ trait Ink: Copy + PartialEq {
     fn bounds(&self) -> Bounds<ScaledPixels>;
     /// The same primitive within another mask.
     fn with_mask(&self, mask: Bounds<ScaledPixels>) -> Self;
+    /// The same primitive within its ink: it draws the same pixels, since
+    /// masks lie on whole device pixels and draws cover only their ink.
+    /// Masks are snapped outward (`cover_bounds`), so an edge on a device
+    /// pixel can land one pixel apart from frame to frame as a list moves:
+    /// the clip of truncated text grows a pixel above or below its glyphs.
+    /// Compared within their ink, those draws match.
+    fn within_ink(&self) -> Self {
+        self.with_mask(self.ink())
+    }
     /// Largest corner radius and border width of a solid quad, and whether
     /// its interior is transparent.
     fn plain_fill(&self) -> Option<(f32, f32, bool)> {
@@ -185,29 +194,9 @@ impl Ink for PolychromeSprite {
     movable!();
 }
 
-/// Where a shadow draws, as `shadow_vertex` places it: an inset shadow
-/// within its element, a drop shadow with three blur radii of tail around it.
-fn shadow_area(shadow: &Shadow) -> Bounds<ScaledPixels> {
-    if shadow.inset != 0 {
-        shadow.element_bounds
-    } else {
-        let margin = ScaledPixels(3. * shadow.blur_radius.0);
-        Bounds {
-            origin: point(
-                shadow.bounds.origin.x - margin,
-                shadow.bounds.origin.y - margin,
-            ),
-            size: size(
-                shadow.bounds.size.width + margin * 2.,
-                shadow.bounds.size.height + margin * 2.,
-            ),
-        }
-    }
-}
-
 impl Ink for Shadow {
     fn ink(&self) -> Bounds<ScaledPixels> {
-        shadow_area(self).intersect(&self.content_mask.bounds)
+        self.bounds.intersect(&self.content_mask.bounds)
     }
     fn mask(&self) -> Bounds<ScaledPixels> {
         self.content_mask.bounds
@@ -216,7 +205,7 @@ impl Ink for Shadow {
         self.order
     }
     fn bounds(&self) -> Bounds<ScaledPixels> {
-        shadow_area(self)
+        self.bounds
     }
     fn with_mask(&self, mask: Bounds<ScaledPixels>) -> Self {
         let mut masked = *self;
@@ -226,7 +215,7 @@ impl Ink for Shadow {
     fn shifted(&self, by: Point<ScaledPixels>, with_mask: bool) -> Option<Self> {
         let mut moved = *self;
         moved.bounds.origin = moved.bounds.origin + by;
-        moved.element_bounds.origin = moved.element_bounds.origin + by;
+        moved.shape_bounds.origin = moved.shape_bounds.origin + by;
         if with_mask {
             moved.content_mask.bounds.origin = moved.content_mask.bounds.origin + by;
         }
@@ -309,7 +298,7 @@ pub(super) fn local_scene(
             PrimitiveBatch::Shadows(r) => local.shadows.extend(
                 scene.shadows[r.clone()]
                     .iter()
-                    .filter(|s| reaches(&s.content_mask.bounds) && reaches(&shadow_area(s))),
+                    .filter(|s| reaches(&s.content_mask.bounds) && reaches(&s.bounds)),
             ),
             PrimitiveBatch::Quads(r) => local.quads.extend(
                 scene.quads[r.clone()]
@@ -388,7 +377,7 @@ pub(super) fn batch_rect_masks(
             PrimitiveBatch::Shadows(r) => {
                 let mut m = 0u8;
                 for s in &scene.shadows[r.clone()] {
-                    m |= mask_of(&s.content_mask.bounds, &shadow_area(s));
+                    m |= mask_of(&s.content_mask.bounds, &s.bounds);
                     if m == all {
                         break;
                     }
@@ -700,6 +689,12 @@ impl Snapshot {
             lowest_moved: DrawOrder::MAX,
             moved: 0,
         };
+        // The strip that comes into view first: what lies in it then adds
+        // no rectangle of its own when the damage is joined (`damage_passes`
+        // gives up on too many).
+        for piece in subtract_rect(clip, copied) {
+            pass.include(piece);
+        }
         pass.match_kind(&self.shadows, &previous.shadows);
         pass.match_kind(&self.quads, &previous.quads);
         pass.match_kind(&self.underlines, &previous.underlines);
@@ -723,9 +718,6 @@ impl Snapshot {
                     pass.include_copied(rect);
                 }
             }
-        }
-        for piece in subtract_rect(clip, copied) {
-            pass.include(piece);
         }
         Some(Scrolled {
             copied,
@@ -891,17 +883,19 @@ impl ScrollPass<'_> {
                 ScaledPixels(self.copied.bottom as f32),
             ),
         );
-        // A primitive moved into the copy compares with one now by their
-        // masks within the copy only: there both show the same pixels,
-        // whether the mask moved along, holds the whole clip or is cut by
-        // its edge. Elsewhere its pixels are drawn (`scrolled`).
+        // Primitives compare within their ink (`Ink::within_ink`). One moved
+        // into the copy compares with one now by their masks within the copy
+        // only: there both show the same pixels, whether the mask moved
+        // along, holds the whole clip or is cut by its edge. Elsewhere its
+        // pixels are drawn (`scrolled`).
         let in_copy = |item: &T| {
+            let item = item.within_ink();
             let mask = item.mask().intersect(&copied);
             (mask.size.width.0 > 0. && mask.size.height.0 > 0.).then(|| item.with_mask(mask))
         };
         // How an old primitive can appear now: in place (0) or moved (1).
         let form = |item: &T, kind: u8| match kind {
-            0 => Some(*item),
+            0 => Some(item.within_ink()),
             _ => item.shifted(by, true).and_then(|moved| in_copy(&moved)),
         };
         self.scratch.used.clear();
@@ -930,14 +924,15 @@ impl ScrollPass<'_> {
                 if fresh(item) {
                     continue;
                 }
-                let own = bytes(item);
+                let settled = item.within_ink();
+                let own = bytes(&settled);
                 let mut moved_own: Option<Option<T>> = None;
                 for index in next..old.len().min(next + WINDOW) {
                     if used[index] {
                         continue;
                     }
                     let candidate = &old[index];
-                    let kind = if bytes(candidate) == own {
+                    let kind = if form(candidate, 0).is_some_and(|seen| bytes(&seen) == own) {
                         Some(0)
                     } else {
                         let moved_own = moved_own.get_or_insert_with(|| in_copy(item));
@@ -978,7 +973,7 @@ impl ScrollPass<'_> {
                     }
                 }
                 let moved_candidate = moved_own.unwrap_or_else(|| in_copy(item));
-                for (kind, candidate_own) in [(0u8, Some(*item)), (1, moved_candidate)] {
+                for (kind, candidate_own) in [(0u8, Some(settled)), (1, moved_candidate)] {
                     let Some(candidate_own) = candidate_own else {
                         continue;
                     };
@@ -1009,8 +1004,28 @@ impl ScrollPass<'_> {
                 }
             }
         }
+        // Overlapping primitives of one kind may now share a draw order.
+        // Damage a reordered match on both frames so the copied pixels cannot
+        // retain its old stacking relative to items that crossed it.
+        let mut next_ordered = 0;
         for (i, item) in now.iter().enumerate() {
-            let found = self.scratch.matches[i];
+            let found = self.scratch.matches[i].filter(|&(index, _)| {
+                // Disjoint rows may be listed in a different order and still copy
+                // exactly. Bound the overlap search if an entire grid was reordered.
+                if index < next_ordered
+                    && (next_ordered - index > 256
+                        || old[index + 1..next_ordered].iter().any(|crossed| {
+                            crossed.order() == item.order()
+                                && crossed.ink().intersects(&old[index].ink())
+                        }))
+                {
+                    self.scratch.used[index] = false;
+                    false
+                } else {
+                    next_ordered = next_ordered.max(index + 1);
+                    true
+                }
+            });
             let Some(rect) = self.rect(item) else {
                 if let Some((index, _)) = found {
                     self.scratch.used[index] = true;
@@ -1259,6 +1274,41 @@ mod tests {
         }
     }
 
+    #[::core::prelude::v1::test]
+    fn scrolling_repaints_reordered_overlapping_quads() {
+        let layers = |y, reverse| {
+            let first = Quad {
+                background: gpui::rgba(0xff0000ff).into(),
+                ..quad(10., y)
+            };
+            let second = Quad {
+                background: gpui::rgba(0x0000ffff).into(),
+                ..first
+            };
+            quads(if reverse {
+                vec![second, first]
+            } else {
+                vec![first, second]
+            })
+        };
+        let clip = rect(0, 0, 100, 100);
+        let plan = layers(30., true)
+            .scrolled(
+                &layers(40., false),
+                clip,
+                (0, -10),
+                100,
+                100,
+                &FreshTiles::default(),
+            )
+            .expect("overlapping source and destination");
+        assert!(
+            plan.damage
+                .iter()
+                .any(|r| r.left <= 10 && r.top <= 30 && r.right >= 30 && r.bottom >= 40)
+        );
+    }
+
     fn quads(quads: Vec<Quad>) -> Snapshot {
         Snapshot {
             quads,
@@ -1357,6 +1407,68 @@ mod tests {
             .scrolled(&list(0., near), clip, (0, -10), 300, 200, &none)
             .expect("copied pixels");
         assert!(drawn(&plan).len() > 1);
+    }
+
+    /// `list` with a label in each row, clipped to its text box within the
+    /// list, which `reach` grows upward, as the snapped clip of truncated
+    /// text does from one frame to the next.
+    fn labeled_list(offset: f32, reach: impl Fn(usize) -> f32) -> Snapshot {
+        let mut snapshot = list(offset, card(8.));
+        for index in 0..12 {
+            let y = 20. + offset + index as f32 * 20.;
+            let top = (y + 3. - reach(index)).max(20.);
+            let bottom = (y + 17.).min(120.);
+            snapshot.quads.push(Quad {
+                order: 3,
+                bounds: Bounds::new(
+                    point(ScaledPixels(10.), ScaledPixels(y + 4.)),
+                    size(ScaledPixels(140.), ScaledPixels(12.)),
+                ),
+                content_mask: ContentMask {
+                    bounds: Bounds::from_corners(
+                        point(ScaledPixels(8.), ScaledPixels(top)),
+                        point(ScaledPixels(152.), ScaledPixels(bottom.max(top))),
+                    ),
+                },
+                background: gpui::white().into(),
+                ..Default::default()
+            });
+        }
+        snapshot
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_label_clip_that_moves_a_pixel_outside_its_text_still_matches() {
+        let none = FreshTiles::default();
+        let clip = rect(0, 20, 200, 120);
+        let before = labeled_list(0., |_| 1.);
+        let steady = labeled_list(-10., |_| 1.)
+            .scrolled(&before, clip, (0, -10), 300, 200, &none)
+            .expect("copied pixels");
+        // Only the strip that came into view is drawn.
+        let strip = rect(0, 110, 200, 120);
+        assert!(
+            drawn(&steady).iter().all(|r| within(*r, strip)),
+            "{:?}",
+            drawn(&steady)
+        );
+        // Every other clip a pixel taller, above the label: the same pixels.
+        let jittered = labeled_list(-10., |index| if index % 2 == 0 { 2. } else { 1. })
+            .scrolled(&before, clip, (0, -10), 300, 200, &none)
+            .expect("copied pixels");
+        assert_eq!(drawn(&jittered), drawn(&steady));
+        assert_eq!(jittered.moved, steady.moved);
+        // A clip that cuts into the label shows other pixels: drawn again.
+        let cut = labeled_list(-10., |index| if index == 2 { -2. } else { 1. })
+            .scrolled(&before, clip, (0, -10), 300, 200, &none)
+            .expect("copied pixels");
+        assert!(
+            drawn(&cut)
+                .iter()
+                .any(|r| overlaps(r, &rect(10, 54, 150, 66))),
+            "{:?}",
+            drawn(&cut)
+        );
     }
 
     #[::core::prelude::v1::test]
@@ -1615,8 +1727,8 @@ mod tests {
             order: 1,
             blur_radius: ScaledPixels(4.),
             bounds: Bounds::new(
-                point(ScaledPixels(50.), ScaledPixels(50.)),
-                size(ScaledPixels(20.), ScaledPixels(10.)),
+                point(ScaledPixels(38.), ScaledPixels(38.)),
+                size(ScaledPixels(44.), ScaledPixels(34.)),
             ),
             corner_radii: Corners::default(),
             content_mask: ContentMask {
@@ -1626,9 +1738,12 @@ mod tests {
                 ),
             },
             color: gpui::black(),
-            element_bounds: Bounds::default(),
-            element_corner_radii: Corners::default(),
-            inset: 0,
+            shape_bounds: Bounds::new(
+                point(ScaledPixels(50.), ScaledPixels(50.)),
+                size(ScaledPixels(20.), ScaledPixels(10.)),
+            ),
+            shape_corner_radii: Corners::default(),
+            inset: false.into(),
             pad: 0,
         };
         assert_eq!(
@@ -1942,6 +2057,42 @@ mod tests {
                         .is_none(),
                     "overlapping static ink bypassed chart rebaking"
                 );
+                // A disjoint color change can be patched until the chart tile
+                // itself is replaced. Keep the earlier rescale pixel checks on
+                // their original translucent raster.
+                scene.quads[2].bounds.origin.x = ScaledPixels(20.);
+                let patched_color = scene.quads[2].background;
+                scene.quads[2].background = gpui::rgba(0x30708060).into();
+                let background = WindowBackgroundAppearance::Transparent;
+                assert!(renderer.plan_chart_backdrop(&scene, background).is_some());
+
+                let image_key = |id| {
+                    AtlasKey::Image(RenderImageParams {
+                        image_id: ImageId(id),
+                        frame_index: 0,
+                    })
+                };
+                renderer.atlas.finish_page_updates(true);
+                renderer.atlas.remove(&image_key(938_121));
+                let replacement_bytes = vec![255u8; 80 * 80 * 4];
+                let replacement = renderer
+                    .atlas
+                    .get_or_insert_with(image_key(938_122), &mut || {
+                        Ok(Some((
+                            size(DevicePixels(80), DevicePixels(80)),
+                            std::borrow::Cow::Borrowed(&replacement_bytes),
+                        )))
+                    })?
+                    .context("replacement chart tile")?;
+                assert_eq!(replacement, tile);
+                renderer.fresh.extend(renderer.atlas.take_fresh_tiles());
+                let reused_backdrop = renderer.plan_chart_backdrop(&scene, background).is_some();
+                scene.quads[2].background = patched_color;
+                scene.paint_revision += 1;
+                let reused_tree = renderer.update_chart_tree(&scene, background)?;
+                assert_eq!((reused_tree, reused_backdrop), (false, false));
+
+                scene.quads[2].bounds.origin.x = ScaledPixels(125.);
                 scene.scroll_regions.push(ScrollRegion {
                     id: 1,
                     clip: mask.bounds,
@@ -2021,6 +2172,100 @@ mod tests {
         let mut renderer = DirectXRenderer::new(window, devices, false)?;
         renderer.resize(size(DevicePixels(width), DevicePixels(height)))?;
         Ok(HiddenRenderer { renderer, window })
+    }
+
+    #[::core::prelude::v1::test]
+    fn depth_and_painter_passes_agree_across_path_batches() -> Result<()> {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+        struct Com;
+        impl Drop for Com {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let _com = Com;
+        let devices = DirectXDevices::create_for_request(WindowsGraphicsRequest::Software)?;
+        let mut window = hidden_renderer(&devices, 80, 64)?;
+        let renderer = &mut window.renderer;
+        let mask = ContentMask {
+            bounds: Bounds::new(Point::default(), size(px(80.), px(64.))),
+        };
+        let path = |left: f32, top: f32, color| -> Result<PaintedPath> {
+            let mut path = PathBuilder::fill();
+            path.move_to(point(px(left), px(top)));
+            path.line_to(point(px(left + 50.), px(top)));
+            path.line_to(point(px(left), px(top + 50.)));
+            path.close();
+            Ok(PaintedPath::new(path.build()?, 1., mask, color))
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(path(4., 4., rgb(0xff0000).into())?);
+        scene.insert_primitive(Quad {
+            bounds: Bounds::new(
+                point(ScaledPixels(12.), ScaledPixels(12.)),
+                size(ScaledPixels(48.), ScaledPixels(45.)),
+            ),
+            content_mask: mask.scale(1.),
+            background: rgb(0x00ff00).into(),
+            ..Default::default()
+        });
+        scene.insert_primitive(path(20., 20., rgb(0x0000ff).into())?);
+        scene.finish();
+        let batches = split_batches(&scene, None);
+        let targets = batches
+            .iter()
+            .filter(|batch| matches!(batch, PrimitiveBatch::Paths(_)))
+            .count();
+        assert_eq!(targets, 2);
+
+        renderer.render(&scene, WindowBackgroundAppearance::Opaque, false, None)?;
+        let context = renderer.devices.as_ref().unwrap().device_context.clone();
+        let mut bound_depth = None;
+        unsafe { context.OMGetRenderTargets(None, Some(&mut bound_depth)) };
+        assert!(
+            bound_depth.is_none(),
+            "the depth buffer stays bound after a full frame"
+        );
+        let depth = renderer.read_render_target()?;
+        renderer.pre_draw(&[1.; 4], Base::Clear)?;
+        renderer.upload_scene_buffers(&scene)?;
+        renderer.prepare_batches(&batches)?;
+        renderer.draw_batches(&scene, &batches, 0..batches.len())?;
+        let painter = renderer.read_render_target()?;
+        assert!(
+            depth.as_raw() == painter.as_raw(),
+            "depth and painter passes differ"
+        );
+        for (x, y, rgb) in [
+            (8, 8, [255, 0, 0]),
+            (15, 15, [0, 255, 0]),
+            (25, 25, [0, 0, 255]),
+        ] {
+            assert_eq!(depth.get_pixel(x, y).0[..3], rgb);
+        }
+
+        // Hiding drops the depth buffer and the path resources; bindings left
+        // in the context would keep them alive.
+        renderer.release_hidden_chart_layers()?;
+        assert!(
+            renderer
+                .resources
+                .as_ref()
+                .unwrap()
+                .depth_stencil_view
+                .is_none()
+        );
+        let (mut vertex, mut pixel) = ([None, None], [None, None]);
+        unsafe {
+            context.VSGetShaderResources(4, Some(&mut vertex));
+            context.PSGetShaderResources(4, Some(&mut pixel));
+        }
+        assert!(
+            vertex.iter().chain(&pixel).all(Option::is_none),
+            "path resources stay bound after hiding"
+        );
+        Ok(())
     }
 
     fn test_image(renderer: &DirectXRenderer, id: usize) -> Result<AtlasTile> {
@@ -2450,7 +2695,7 @@ mod tests {
             None,
         )?;
         assert!(tested.renderer.resources.as_ref().unwrap().prefix.is_some());
-        assert!(tested.renderer.pipelines.quad_pipeline.buffer_size > 256);
+        assert!(tested.renderer.pipelines.quad_pipeline.instances.capacity > 256);
 
         // Switching to a static scrollable scene drops the full-window prefix texture,
         // and scrolling allocates scroll_copy.
@@ -2528,7 +2773,10 @@ mod tests {
         assert!(r.prefix.is_none());
         assert!(r.scroll_copy.is_none());
         assert!(r.spare.is_empty());
-        assert_eq!(tested.renderer.pipelines.quad_pipeline.buffer_size, 64);
+        assert_eq!(
+            tested.renderer.pipelines.quad_pipeline.instances.capacity,
+            64
+        );
         Ok(())
     }
 
@@ -2582,7 +2830,9 @@ mod tests {
             "unexpected damage in copied region: {:?}",
             plan.damage
         );
-        assert!(plan.moved >= 13 * 24);
+        // Rows 2–13 show in the copy, the last in part; row 14 lands in the
+        // strip coming into view, drawn whole.
+        assert_eq!(plan.moved, 12 * 24);
 
         // Verify per-scissor-rect batch bitmasks isolate disjoint batches.
         let mut scene = Scene::default();

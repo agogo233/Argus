@@ -227,6 +227,8 @@ impl DetailsMode {
         match value {
             Value::String(mode) if mode == "auto" => Self::Auto,
             Value::String(mode) if mode == "closed" => Self::Closed,
+            // Versions 0.5 through 0.7 preserved an older boolean when saving other preferences.
+            Value::Bool(false) => Self::Closed,
             _ => Self::Open,
         }
     }
@@ -257,6 +259,7 @@ pub(in crate::frontend) struct MenuItem {
     hint: Option<&'static str>,
     /// A quiet figure at the end of the row, such as "4/13".
     detail: Option<String>,
+    scrollable: bool,
     /// A check that toggles in place: the menu stays open for the next one.
     stay: bool,
     separator: bool,
@@ -273,6 +276,7 @@ impl MenuItem {
             danger: false,
             hint: None,
             detail: None,
+            scrollable: false,
             stay: false,
             separator: false,
             children: Vec::new(),
@@ -510,6 +514,7 @@ impl Desktop {
                 width_rows: None,
                 width_pending: false,
                 page_height: Rc::new(Cell::new(None)),
+                regular_chrome: Rc::new(Cell::new(None)),
                 selected: HashMap::new(),
                 picks: Default::default(),
                 last_select: None,
@@ -833,6 +838,7 @@ pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
             });
             let opts = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(
+                    None,
                     size(px(options.width), px(options.height)),
                     cx,
                 )),
@@ -861,6 +867,7 @@ pub fn run(host: Host, options: Options) -> anyhow::Result<()> {
                 // Before the theme and the first layout: text sizes and the
                 // viewport depend on them.
                 appearance::apply_font_size(appearance::FONT_SIZE.load(&prefs));
+                appearance::apply_font_families(&prefs);
                 appearance::apply_scale(appearance::SCALE.load(&prefs), window, cx);
                 units::ByteUnit::load(&prefs).apply();
                 let saved = host.settings().get();
@@ -992,7 +999,8 @@ mod tests {
     #[test]
     fn the_details_mode_keeps_an_earlier_choice_and_cycles_through_three() {
         assert_eq!(DetailsMode::parse(&Value::Null), DetailsMode::Open);
-        assert_eq!(DetailsMode::parse(&json!(false)), DetailsMode::Open);
+        assert_eq!(DetailsMode::parse(&json!(false)), DetailsMode::Closed);
+        assert_eq!(DetailsMode::parse(&json!(true)), DetailsMode::Open);
         for mode in [DetailsMode::Open, DetailsMode::Auto, DetailsMode::Closed] {
             assert_eq!(DetailsMode::parse(&json!(mode.key())), mode);
         }

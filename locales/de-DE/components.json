@@ -35,7 +35,7 @@
   "metrics": {
     "title": "Angezeigte Werte",
     "desc": "Ziehen Sie eine Kategorie oder einen Wert, um die Reihenfolge zu ändern. Bei mehreren GPUs, Datenträgern oder Netzwerkadaptern lassen sich die Werte für jedes Gerät einzeln auswählen.",
-    "taskbarDesc": "Ziehen Sie eine Kategorie oder einen Wert, um die Reihenfolge zu ändern. Bei mehreren GPUs, Datenträgern oder Netzwerkadaptern lassen sich die Werte für jedes Gerät einzeln auswählen. Um einen ausgewählten Wert auf der Taskleiste umzubenennen, bewegen Sie den Zeiger darauf und klicken Sie auf ⋯ daneben.",
+    "taskbarDesc": "Ziehen Sie eine Kategorie oder einen Wert, um die Reihenfolge zu ändern. Bei mehreren GPUs, Datenträgern oder Netzwerkadaptern lassen sich die Werte für jedes Gerät einzeln auswählen. Um einen ausgewählten Wert auf der Taskleiste umzubenennen, bewegen Sie den Zeiger darauf und klicken Sie auf ⋯ daneben. Bei Datenträger- und Netzwerkraten tauscht ⇅, welcher der beiden Werte oben steht.",
     "group": {
       "cpu": "CPU",
       "memory": "Speicher",
@@ -356,9 +356,21 @@
         "other": "{count} weitere Prozesse"
       },
       "idle": "Kein Prozess nutzt es gerade",
+      "allDiskRates": "Die Datenraten je Anwendung werden über alle Datenträger summiert.",
+      "allNetworkRates": "Die Datenraten je Anwendung werden über alle Netzwerkadapter summiert.",
+      "networkUnavailable": "Für den Netzwerkverkehr pro Prozess sind keine Daten verfügbar.",
       "more": "Weitere Aktionen",
       "performance": "In Leistung öffnen",
       "history": "Verlauf anzeigen"
+    },
+    "swap": {
+      "label": "Reihenfolge tauschen",
+      "undo": "Standardreihenfolge wiederherstellen"
+    },
+    "font": {
+      "title": "Schriftart",
+      "desc": "Schriftart der Taskleistenanzeige, unabhängig von der Schriftart der Oberfläche, für alle vier Stile. Fehlende Zeichen werden in den Systemschriftarten angezeigt.",
+      "unsuitable": "Die Schriftart {name} kann die Werte nicht darstellen. Die Standardschriftart wird verwendet."
     }
   },
   "planned": {

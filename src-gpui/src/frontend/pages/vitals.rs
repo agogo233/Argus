@@ -6,6 +6,7 @@
 //! curves over the page, so it also draws the text above them (`charts::Overlay`).
 //! The page lays the same text out with transparent ink for its tooltips and test anchors.
 use super::*;
+use crate::frontend::state::ProcessChromeMeasurement;
 use crate::frontend::units::{ByteUnit, ByteUnitExt, GIGA};
 use charts::{Line, Look, Overlay, Scale};
 use gpui_kit::gpui::{linear_color_stop, linear_gradient, transparent_black};
@@ -28,16 +29,22 @@ impl BandMode {
             _ => Self::Auto,
         }
     }
-    /// Whether the band shows over a process page `page` tall, where it
-    /// needs `minimum` (the band, the header and ten rows). Before the page
-    /// was first laid out (`None`), Automatic counts on the room it has in
-    /// most windows.
-    fn visible(self, page: Option<Pixels>, minimum: Pixels) -> bool {
+    /// The table rows the band leaves room for: ten for Automatic, and
+    /// always the rows down to the first process (group headings included).
+    fn minimum_rows(self, rows_through_first_process: usize) -> usize {
         match self {
-            Self::Auto => page.is_none_or(|page| page >= minimum),
-            Self::Show => true,
-            Self::Hide => false,
+            Self::Auto => 10.max(rows_through_first_process),
+            Self::Show | Self::Hide => rows_through_first_process,
         }
+    }
+
+    /// Whether the band shows over a process page `page` tall, where it
+    /// needs `minimum` (the band, the header and `minimum_rows`). Always
+    /// shown gives way only while the window leaves no room for a process.
+    /// Before the page was first laid out (`None`), the band counts on the
+    /// room it has in most windows.
+    fn visible(self, page: Option<Pixels>, minimum: Pixels) -> bool {
+        self != Self::Hide && page.is_none_or(|height| height >= minimum)
     }
 }
 
@@ -52,25 +59,71 @@ fn band_transition(measured: bool) -> (&'static str, &'static str) {
 }
 
 impl Desktop {
-    fn vitals_page_minimum() -> Pixels {
-        theme::dimension("vitalsHeight") + px(10.) + tables::process_table_height(10)
+    fn vitals_mode(&self) -> BandMode {
+        BandMode::parse(&self.prefs.get::<String>("vitalsMode", "auto".into()))
+    }
+
+    fn table_height_below_vitals(&self, mode: BandMode) -> Pixels {
+        let rows_through_first_process = self
+            .process
+            .rows
+            .iter()
+            .position(|row| row.section.is_none())
+            .map_or(1, |index| index + 1);
+        tables::process_table_height(mode.minimum_rows(rows_through_first_process))
+    }
+
+    fn vitals_page_minimum(&self, mode: BandMode) -> Pixels {
+        theme::dimension("vitalsHeight") + px(10.) + self.table_height_below_vitals(mode)
+    }
+
+    /// The process table's least height: its header and the rows down to
+    /// the first process.
+    pub(in crate::frontend) fn minimum_process_table_height(&self) -> Pixels {
+        self.table_height_below_vitals(BandMode::Show)
     }
 
     /// Measures the page area, which the process page fills, on every page
     /// and while the processes load: the process page's first render then
     /// already knows whether the band fits.
-    pub(in crate::frontend) fn page_height_observer(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::frontend) fn page_height_observer(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let height = self.process.page_height.clone();
-        let minimum = Self::vitals_page_minimum();
+        let minimum = self.vitals_page_minimum(self.vitals_mode());
+        let measure_regular =
+            self.nav.page == Page::Processes && !self.compact_process_toolbar(window);
+        let regular_chrome = self.process.regular_chrome.clone();
+        let top_navigation = self.navigation_at_top(window);
+        let bar_width = self.page_bar_width(window);
+        let minimum_table = self.minimum_process_table_height();
         let owner = cx.entity().downgrade();
         canvas(
             move |bounds, window, cx| {
                 let fits = |page: Option<Pixels>| page.map(|page| page >= minimum);
                 let previous = height.replace(Some(bounds.size.height));
-                if fits(previous) != fits(Some(bounds.size.height)) {
+                let needs_compact_toolbar = if measure_regular {
+                    let viewport = window.viewport_size();
+                    let chrome = ProcessChromeMeasurement {
+                        bar_width,
+                        reserved_height: viewport.height - bounds.size.height,
+                        top_navigation,
+                    };
+                    regular_chrome.replace(Some(chrome)) != Some(chrome)
+                        && bounds.size.height < minimum_table
+                } else {
+                    false
+                };
+                if needs_compact_toolbar || fits(previous) != fits(Some(bounds.size.height)) {
+                    if needs_compact_toolbar {
+                        window.defer_presentation_until_layout();
+                    }
                     let owner = owner.clone();
                     // Observe the full page, never the table enlarged by hiding the
-                    // band. Only crossing the fixed budget needs a new page render.
+                    // band. Only crossing the budget, or a regular bar that leaves
+                    // no process row, needs a new page render.
                     window.defer(cx, move |_, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             if this.nav.page == Page::Processes {
@@ -88,8 +141,11 @@ impl Desktop {
     }
 
     fn show_vitals_band(&self) -> bool {
-        BandMode::parse(&self.prefs.get::<String>("vitalsMode", "auto".into()))
-            .visible(self.process.page_height.get(), Self::vitals_page_minimum())
+        let mode = self.vitals_mode();
+        mode.visible(
+            self.process.page_height.get(),
+            self.vitals_page_minimum(mode),
+        )
     }
 
     pub(in crate::frontend) fn vitals_band(
@@ -100,6 +156,9 @@ impl Desktop {
         // Keep the charts at their full size while revealing their viewport;
         // raster dimensions and history never shrink with the accordion.
         let full = theme::dimension("vitalsHeight") + px(10.);
+        let available = self.process.page_height.get().map_or(full, |height| {
+            (height - self.minimum_process_table_height()).clamp(px(0.), full)
+        });
         let target = if self.show_vitals_band() {
             full
         } else {
@@ -112,7 +171,7 @@ impl Desktop {
             window,
             cx,
         )
-        .clamp(px(0.), full);
+        .clamp(px(0.), available);
         let content = (height > px(0.)).then(|| {
             self.region(
                 regions::RegionKind::Vitals,
@@ -148,7 +207,11 @@ impl Desktop {
             .into_any_element()
     }
 
-    pub(in crate::frontend) fn vitals_band_state(&self) -> Value {
+    /// `inspectLayout.vitals`. `scale` is the window's scale factor: layout
+    /// puts the band's edges on whole device pixels, so at a fractional scale
+    /// its height comes to rest up to one device pixel from the target (138
+    /// reads 137.6 at 125 %), and the band counts as settled within that.
+    pub(in crate::frontend) fn vitals_band_state(&self, scale: f32) -> Value {
         let shown = self.nav.page == Page::Processes && self.show_vitals_band();
         let height = if self.nav.page == Page::Processes {
             self.nav
@@ -164,9 +227,9 @@ impl Desktop {
         } else {
             0.
         };
-        json!({"targetVisible":shown,"items":self.process.rows.iter().filter(|row|row.section.is_none()).count(),"height":height,
-            "pageHeight":self.process.page_height.get().map(f32::from),"requiredHeight":f32::from(Self::vitals_page_minimum()),
-            "settled":(height-target).abs()<0.1,
+        json!({"targetVisible":shown,"items":self.process.rows.iter().filter(|row|row.section.is_none()).count(),"height":height,"target":target,
+            "pageHeight":self.process.page_height.get().map(f32::from),"requiredHeight":f32::from(self.vitals_page_minimum(self.vitals_mode())),
+            "settled":(height-target).abs()<1./scale,
             "activeCharts":self.charts.active.borrow().iter().filter(|key|key.starts_with("vital-")).count()})
     }
 }
@@ -597,10 +660,10 @@ impl Desktop {
         // narrow: `clamp(16px, 33cqw, 34rem / 13)` of the card's content width,
         // the unit `clamp(9px, 15cqw, 15rem / 13)`. The band spans the page
         // inside its margins and border; the CPU card is 1.3 parts.
-        let navigation = if self.nav.nav_top {
+        let navigation = if self.navigation_at_top(window) {
             px(0.)
         } else {
-            px(self.side_nav_width())
+            px(self.visible_side_nav_width(window))
         };
         let band_width = window.viewport_size().width - navigation - px(2. * 12. + 2.);
         let parts = cards
@@ -627,7 +690,7 @@ impl Desktop {
         let stretch = f64::from(f32::from(height - stroke / 2.))
             / f64::from(f32::from(height - headroom).max(1.));
         let family = cx.theme().font_family.clone();
-        let display = theme::display_font(cx);
+        let display = theme::display_font();
         // Paint interaction colors on the opaque card, in both full and composited frames.
         let hover = p.chart_surface.blend(p.hover);
         let press = p.chart_surface.blend(p.press);
@@ -797,12 +860,19 @@ mod band_tests {
     use gpui_kit::px;
 
     #[test]
-    fn automatic_band_depends_only_on_room_and_overrides_are_explicit() {
-        let minimum = px(480.);
-        for (page, room) in [(px(479.), false), (px(480.), true), (px(900.), true)] {
-            assert_eq!(BandMode::Auto.visible(Some(page), minimum), room);
-            assert!(BandMode::Show.visible(Some(page), minimum));
-            assert!(!BandMode::Hide.visible(Some(page), minimum));
+    fn the_overview_reserves_a_process_row_including_its_group_headings() {
+        assert_eq!(BandMode::Show.minimum_rows(1), 1);
+        assert_eq!(BandMode::Show.minimum_rows(3), 3);
+        assert_eq!(BandMode::Auto.minimum_rows(3), 10);
+        for (height, show, auto) in [
+            (229., false, false),
+            (230., true, false),
+            (499., true, false),
+            (500., true, true),
+        ] {
+            assert_eq!(BandMode::Show.visible(Some(px(height)), px(230.)), show);
+            assert_eq!(BandMode::Auto.visible(Some(px(height)), px(500.)), auto);
+            assert!(!BandMode::Hide.visible(Some(px(height)), px(230.)));
         }
         assert_eq!(BandMode::parse("show"), BandMode::Show);
         assert_eq!(BandMode::parse("hide"), BandMode::Hide);

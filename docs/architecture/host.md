@@ -10,7 +10,7 @@
 
 `native_runtime.rs` 提供静态类型的 `HostServices`（`Host`）、合并的 `HostEvent` 队列及主线程调度，不使用动态服务定位器。`Host` 持有的状态定义在不引用它的模块中：快捷键的规则与状态机在 `hotkey.rs`，更新的状态在 `update_state.rs`，托盘锚点的几何在 `tray_anchor.rs`。
 
-`app_command.rs` 定义强类型的 `AppCommand`、`AppReply` 与 `HostActionError`，`commands/dispatch.rs` 的 `execute` 把每条命令交给对应的用例。后台命令在 `cx.background_executor` 上直接调度，密码凭据以 `SecretString` 按值传递。`AppReply::OptionalText` 将可选文本缓存为字符串或 JSON `null`，供系统调试器查询等轮询命令去重复用。
+`app_command.rs` 定义强类型的 `AppCommand`、`AppReply` 与 `HostActionError`，`commands/dispatch.rs` 的 `execute` 把每条命令交给对应的用例。后台命令在 `cx.background_executor` 上直接调度，密码凭据以 `SecretString` 按值传递。系统调试器查询等轮询命令以 `AppReply::OptionalText` 返回可选文本，界面以 `Heard<String>` 区分尚未回答、已回答为空与已有文本，并去重复用同一回答。
 
 `commands.rs` 与 `commands/`（`dispatch`、`history`、`process`、`services`、`settings`、`updates`）通过端口适配器连接应用层用例。`errors.rs` 在宿主与界面边界将各类结构化错误译为界面文案，`autostart.rs` 管理登录启动项。平台职责见 [GPUI 开发](../development/gpui.md#平台边界)。
 
@@ -183,7 +183,7 @@ Shell 报告 `NIN_POPUPOPEN` 后，主窗口的原生计时器（`SetTimer`）�
 
 ### 读数卡片
 
-绘制时各组记下所在的区域（`desk::Spots`，以组的第一项读数为键），换算为客户区的物理坐标交给宿主（`shell::desk::set_spots`）。子类过程在指针移动时请求 `TME_HOVER` 与 `TME_LEAVE`（`shell/desk/hover.rs`）。指针在一组上停留达到系统的悬停时间后，以 `DesktopMonitorEvent::Rest` 请求该组设备的读数卡片。停留之后移到另一组时立即请求，组间的空隙不改变卡片。
+绘制时各组记下所在的区域（`desk::Spots`，以组的第一项读数为键），换算为客户区的物理坐标交给宿主（`shell::desk::set_spots`）。子类过程在指针移动时请求 `TME_HOVER` 与 `TME_LEAVE`（`shell/desk/hover.rs`）。指针在一组上停留达到系统的悬停时间后，以 `DesktopMonitorEvent::Rest` 请求该组设备的读数卡片。停留之后移到另一组时立即请求，组间的空隙不改变卡片；卡片与任务栏监控的一样滑到新的组旁（见[切换与关闭卡片](#切换与关闭卡片)）。
 
 卡片与任务栏监控的读数卡片相同（`Kind::Detail`），经 `Desktop::desk_card` 打开。锚点带上小窗口的客户区（`Anchor::aside`），卡片放在窗口旁而不是任务栏旁：
 
@@ -205,13 +205,15 @@ Shell 报告 `NIN_POPUPOPEN` 后，主窗口的原生计时器（`SetTimer`）�
 
 所选显示器未连接或未显示任务栏时，监控暂时附着到主显示器的任务栏，并每 2 s 重新查找；收到 `WM_DISPLAYCHANGE` 或 `WM_SETTINGCHANGE` 时立即查找。找到所选显示器的任务栏后，监控从原任务栏上移除，改为附着到它。
 
+Explorer 只有一个 `Shell_TrayWnd`，主显示器改变时把它移到新的主显示器。因此收到 `WM_DISPLAYCHANGE` 后，监控核对所选显示器是否仍在、是否仍是（或仍不是）主显示器；与附着时不同则重新查找。例如 Win+P 切换投影模式时，所选的其他显示器可能暂时成为唯一的显示器，监控附着到其上的 `Shell_TrayWnd`；恢复扩展后 `Shell_TrayWnd` 回到原主显示器，监控改为附着到所选显示器的 `Shell_SecondaryTrayWnd`。
+
 其他显示器的任务栏没有托盘区与小组件按钮，读数放在末端的时钟之前：计算空余时，在任务栏末端为时钟留出 160 px（垂直任务栏为 72 px，均按 DPI 缩放）。在经典任务栏上，监控同样收窄该任务栏的按钮区，见 [Windows 11 与 Windows 10 上的位置](#windows-11-与-windows-10-上的位置)。
 
 ### 文字渲染
 
 任务栏监控的文字与界面一样由 DirectWrite 设置。界面每次采样提交各读数的名称、数值与最大宽度（`argus-view-logic` 的 `taskbar_layout`，经 `shell/taskbar_draw.rs` 绘制），线程按任务栏的 DPI 排版：
 
-- 使用界面的 Segoe UI Variable Text、等宽数字和随界面语言的字体回退。
+- 默认使用界面的 Segoe UI Variable Text，设置了任务栏监控的字体（`TaskbarMonitor::font`）时改用该字体；系统没有该字体，或它为符号字体、不含拉丁字母时仍用默认字体。数字取等宽数字，字体回退随界面语言。字体变化时重建绘制器，并放弃按旧字体为数值留出的宽度。
 - 名称为 Regular，数值为 Medium，经字重轴精确取 500；Semibold 在任务栏字号下笔画粘连。
 - 字形按每像素三个采样取覆盖率并合成一个值，再按系统文字渲染参数的 Gamma 与对比度校正。
 - 着色为预乘 BGRA，经 `UpdateLayeredWindow` 显示。
@@ -291,15 +293,35 @@ Explorer 重启后，监控经 `TaskbarCreated` 或任务栏窗口失效重新�
 
 停在读数上时，打开该读数所属设备的读数卡片（`frontend/tray/detail.rs`，`Kind::Detail`）；停在“+N”上时，打开列出未排入读数的卡片（`Kind::Cut`）。两者经 `frontend/tray.rs` 的 `Desktop::taskbar_card` 打开，与托盘的悬停卡片共用弹出窗口，不取得前台。
 
-排版时为显示的每项读数和“+N”记下所占的区域（`Layout::spots`），各自延伸到与相邻一项间距的一半，合起来覆盖整个监控。一列两行的标签上下各占一半，两项速率合占一列。线程按指针位置查出所在的部分，连同它在屏幕上的矩形记下（`shell::taskbar_hovered`），卡片居中对齐该部分。
-
-停留之后，指针在监控上移到另一部分时，卡片立即就地换为该部分的，不淡出淡入。电池与正常运行时间没有卡片，停在其上时卡片关闭。
-
-指针离开监控（`WM_MOUSELEAVE`）时卡片不关闭，以便指针移到卡片上。界面每 100 ms 读取一次指针位置（`Desktop::watch_monitor_card`），指针离开监控与卡片 350 ms 后关闭卡片。单击、右键单击或监控隐藏时立即关闭。
-
-未排入读数的卡片取界面交给任务栏监控的同一份数值，随采样更新；全部读数重新放得下时卡片关闭。读数卡片的内容由 `argus_view_logic::reading_card` 从快照算出：设备的主读数与三项数据，以及按应用（`model::application_key`）合计、占用最高的 5 个应用与其余进程的合计。曲线取界面时间线最近 60 次采样。卡片随采样更新，行的菜单打开期间列表保持不变。
-
 面板的选项由界面按组件页的读数选项生成，已选而未排入的读数标为虚线框。勾选与切换样式只更新设置，面板保持打开并随设置刷新。
+
+### 悬停与读数卡片
+
+排版时为显示的每项读数和“+N”记下所占的区域（`Layout::spots`），各自延伸到与相邻一项间距的一半，合起来覆盖整个监控。一列两行的标签上下各占一半，两项速率合占一列。
+
+按显示顺序相邻、打开同一张卡片的读数合为一块：同一设备（同类设备中的同一台，按设备色调与读数的设备键判断，与 `reading_card::Device` 的分类一致），如 CPU 的占用、温度与功耗。块以其第一项读数为代表（`Spot::target`），不相邻的同一设备读数各成一块，电池、正常运行时间与“+N”各自独立。线程按指针位置查出所在的块，连同块的全部区域在屏幕上的外接矩形记下（`shell::taskbar_hovered`），卡片居中对齐整块。指针在同一块内移动时，点亮与卡片都不变。
+
+指针所在的块有卡片时点亮，其余部分不变，以示哪些读数打开同一张卡片。排版同时记下每项读数点亮的范围（`Layout::lit`），块的各项一起点亮：
+
+- 标签：所在一行的行高，宽出本列 4 px；两项速率合为一处，单行标签中跨两列。
+- 大数字：读数的整段高度，宽出读数 4 px。
+- 胶囊、曲线卡片与“+N”：自身的底色加亮，同一块的各自加亮。
+
+标签与大数字中，同一块相邻两项之间的空隙一并填上（`Glow::rects`），绘制时把这些矩形当作一个形状填充：外凸的角按 4 px 圆角，内凹的角（如 CPU 占满一列、下一列只有上行时的 L 形）以同样半径的圆弧过渡；半径不超过所在边长的一半。点亮用任务栏按钮的悬停底色，画在读数之下，横跨任务栏的方向与任务栏边缘保持 2 px。电池与正常运行时间没有卡片，指针在其上时不点亮。线程只在指针所在的块变化时重绘。
+
+未排入读数的卡片取界面交给任务栏监控的同一份数值，随采样更新；全部读数重新放得下时卡片关闭。
+
+读数卡片的内容由 `argus_view_logic::reading_card` 从快照算出：设备的主读数与三项数据，以及按应用（`model::application_key`）合计、占用最高的 5 个应用与其余进程的合计。曲线取界面时间线最近 60 次采样。卡片随采样更新，行的菜单打开期间列表保持不变。
+
+GPU 只计卡片所示 GPU 的引擎（按适配器 LUID 区分）。应用与其余进程各自把同一物理引擎上的占用相加，再取最忙的引擎（`gpu_usage::aggregate`），不把不同引擎的百分比相加。进程的磁盘与网络速率是它在全部磁盘或网卡上的合计，指定了磁盘或网卡的卡片注明这一点。采集不到逐进程网络计数时，卡片说明数据暂缺，不显示为无占用。指定的网卡不在快照中时，卡片保留它的名称并注明未连接，不显示、也不转到其他网卡。
+
+### 切换与关闭卡片
+
+停留之后，指针在监控上移到另一块时，卡片换为该块的。窗口过渡动画与 Windows 动画效果都开启时，卡片在 200 ms 内以 Fluent 的移动曲线（`theme::ease_move`）从原处滑到新的位置。滑动中每帧只移动窗口，不改变大小（`shell::flyout::move_to`）；换为另一设备的卡片时，新内容同时在 150 ms 内淡入。动画关闭时卡片立即就地换为新的。电池与正常运行时间没有卡片，停在其上时卡片关闭。
+
+新内容高度不同时，窗口在测量后立即改为新高度，滑动按新高度继续，起点与终点都按当前大小重算。滑动途中再换块时，从当时所在的位置出发。
+
+指针离开监控（`WM_MOUSELEAVE`）时卡片不关闭，以便指针移到卡片上。界面每 100 ms 读取一次指针位置（`Desktop::watch_monitor_card`），指针离开监控与卡片 350 ms 后关闭卡片。单击、右键单击或监控隐藏时立即关闭：任务栏监控隐藏或被移除时宿主发出一次离开事件，只关闭任务栏监控的卡片；读取指针位置时发现卡片所属的监控已不显示，即使指针停在卡片上也关闭。
 
 ### 样式预览
 
@@ -311,7 +333,7 @@ Explorer 重启后，监控经 `TaskbarCreated` 或任务栏窗口失效重新�
 
 测试实例（`--test`）不触碰 Explorer，附着到自身创建的替身任务栏（`ArgusTestTaskbar`，内含同名的 `TrayNotifyWnd` 窗口）。替身置于层叠底部且不激活。
 
-测试控制 `taskbarEdge` 把替身放到主显示器的任一边，垂直的替身另含隐藏的同名 `Start` 窗口；`taskbarLength` 改变替身的长度，用于核对放不下全部读数时的排版。
+测试控制 `taskbarEdge` 把替身放到主显示器的任一边，垂直的替身另含隐藏的同名 `Start` 窗口；`taskbarLength` 改变替身的长度，用于核对放不下全部读数时的排版。`taskbarDisplays` 为每台虚构的显示器各建一条替身；显示器改变时，主显示器的替身保留并改属新的主显示器（同 Explorer 的 `Shell_TrayWnd`），其余替身重建。
 
 ## 设置与界面偏好
 
@@ -487,6 +509,26 @@ v0.5.0 及更早版本写下的完整文件在下次保存时精简；新版本�
 - **SYSTEM 与 TrustedInstaller**：在管理员工作线程中复制 `winlogon.exe` 的 SYSTEM 令牌并用 `ImpersonationScope` RAII 守卫管理临时模拟（离开作用域自动 `RevertToSelf`）。选择 TrustedInstaller 时按需启动该服务并校验固定服务 SID，复制主令牌后设置交互会话 ID 与对应环境块。
 - **其他用户（管理员）与启用全部特权**：通过 `LogonUserW` 与 `TokenLinkedToken` 取得提升令牌，由 Secondary Logon 配置窗口站与桌面访问控制。勾选**启用全部特权**时，通过 `AdjustTokenPrivileges` 启用目标主令牌中的全部特权。
 - **一次性 UAC 助手**：常驻特权服务 `ArgusPrivileged` 不开放任意程序启动接口。标准权限下需要管理员能力时，宿主创建单实例本机命名管道，以 `runas` 拉起 `argus.exe --argus-run-task-elevated` 并核对子进程 PID。命令行与诊断日志均不写入命令、用户名或密码，由 `tasks/command_line.rs` 负责环境展开与命令行构造。
+
+## 打开文件位置
+
+`crates/argus-app/src/reveal.rs` 处理**打开文件位置**，在打开文件夹所用的文件管理器中选中文件。直接运行 `explorer.exe /select,` 总是打开资源管理器：Directory Opus 等替换程序截获的是外壳打开文件夹的请求，看不到进程的创建。
+
+### 判断文件管理器
+
+依次读取 `Directory` 与 `Folder` 两个类的默认动词所运行的程序与委托（`DelegateExecute`），以先给出结果的类为准。委托优先于命令，与外壳执行动词时一致。全新安装的 Windows 中 `Directory` 不指定默认动词，由 `Folder` 的 `open` 交给资源管理器。
+
+- 资源管理器：运行 `explorer.exe /select,`。
+- 其他程序：由辅助进程调用 `SHOpenFolderAndSelectItems`。
+- 登记的程序不存在，或两个类都读不到：改用资源管理器，诊断日志记录错误码。
+
+### 辅助进程
+
+`SHOpenFolderAndSelectItems` 以文件夹的默认动词打开文件夹，与双击文件夹相同，再在外壳登记的窗口中选中文件。文件管理器没有向外壳登记窗口时只打开文件夹，外壳等待约 20 秒后返回 `E_ABORT`。登记的程序不存在时，外壳显示错误对话框并等待关闭。
+
+因此该调用放在辅助进程 `argus.exe --argus-reveal` 中，Argus 不等待它结束，辅助进程最多停留 60 秒。调用以 `E_ABORT` 与取消之外的错误结束时，辅助进程改用资源管理器。路径以 UTF-8 的十六进制传递，避开命令行的引号与环境变量展开。
+
+管理员权限的进程调用该接口时，文件管理器同样以管理员权限启动。管理员权限的 Argus 因此经桌面外壳以普通权限启动辅助进程，见[以普通权限启动程序](#以普通权限启动程序)；无法启动时改用资源管理器。
 
 ## 更新
 

@@ -127,15 +127,20 @@ set ARGUS_LOCALE=zh-CN
 
 ## README 素材
 
-以下命令生成根目录各语言 README 中的图片：
+以下命令生成各语言 README（根目录 `README.md` 与 `readme/`）中的图片：
 
 | 命令 | 生成的内容 |
 | --- | --- |
 | `node scripts/readme-previews.mjs` | 中英文 README 的浅色与深色进程页截图，取自当前发行构建 |
 | `node scripts/readme-features.mjs` | 各语言 README 特性区的浅色与深色操作演示，界面文字取自 `locales/` |
 | `node scripts/supporters.mjs` | 各语言的支持者与致谢卡片，数据取自 `website/src/data/supporters.json` |
+| `node scripts/site-badge.mjs` | 各语言 README 顶部官网链接的浅色与深色磁贴，文案取自 `scripts/lib/site-badge.mjs` |
 
-操作演示保存在 `docs/images/features/`。`supporters.mjs` 同时更新 README 中的卡片区块。
+操作演示保存在 `docs/images/features/`，官网链接保存在 `docs/images/website/`。`supporters.mjs` 同时更新 README 中的卡片区块，`site-badge.mjs` 同时改写 README 中的官网链接。
+
+## 使用指南截图
+
+`node scripts/guide-shots.mjs` 用快速构建和 README 预览图的模拟桌面，按深浅两种主题截取使用指南中的界面，保存在 `docs/images/guide/`。窗口为 1280 × 800，像素尺寸随显示器的缩放比例；截取的页面与操作写在 `scripts/lib/guide-shots.mjs`。页面中的写法见[截图](docs-style.md#截图)。
 
 ## README 预览图的生成方式
 

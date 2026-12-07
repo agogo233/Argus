@@ -1,6 +1,6 @@
 //! Domain models and settings types for the desktop and taskbar monitors.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +80,12 @@ impl Metric {
                 | Metric::DiskTemperature
                 | Metric::Network
         )
+    }
+
+    /// The metric shows two rates rather than one value: received and sent,
+    /// read and written.
+    pub fn paired(self) -> bool {
+        matches!(self, Metric::Disk | Metric::Network)
     }
 
     /// Its saved name, `cpuTemperature` say.
@@ -634,6 +640,13 @@ pub struct TaskbarMonitor {
     pub style: TaskbarStyle,
     /// The text's size, for every style.
     pub size: TaskbarSize,
+    /// The family its text is set in, by the name the system lists it
+    /// under in English (`font_family`); empty for the default, Segoe UI
+    /// Variable. While the system lacks the family, or it cannot show the
+    /// readings (a symbol font), the default stands in and this stays. A
+    /// value that does not read (a hand edit) is the default too.
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub font: String,
     /// One row of labels or two on a horizontal taskbar; the other styles
     /// need two rows and ignore it.
     pub rows: u8,
@@ -660,6 +673,12 @@ pub struct TaskbarMonitor {
     /// read (a hand edit) is empty, keeping the other settings.
     #[serde(deserialize_with = "lenient_monitor")]
     pub names: BTreeMap<String, String>,
+    /// Pairs of rates shown the other way up on the taskbar, sent above
+    /// received, written above read; by reading as saved in `metrics`. A
+    /// reading stays here while it is not shown, as a name does. A set that
+    /// does not read (a hand edit) is empty, keeping the other settings.
+    #[serde(deserialize_with = "lenient_monitor")]
+    pub swapped: BTreeSet<String>,
 }
 
 /// The most characters a reading's own name on the taskbar takes.
@@ -682,6 +701,21 @@ pub fn taskbar_name(typed: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Font family names longer than this are no family's: DirectWrite has no
+/// limit, but installed families keep to a few dozen characters.
+const LONGEST_FAMILY: usize = 256;
+
+/// A font family's name as saved: without spaces around it; none for
+/// anything but a name of printable characters (empty, typed by hand or
+/// written by another version), which stands for the default family.
+pub fn font_family(typed: &str) -> Option<String> {
+    let name = typed.trim();
+    (!name.is_empty()
+        && name.chars().count() <= LONGEST_FAMILY
+        && !name.chars().any(char::is_control))
+    .then(|| name.to_owned())
+}
+
 /// Readings' own names as kept: each by its reading as saved
 /// (`Reading::text`), cut as `taskbar_name` cuts it; a name for no reading
 /// this version knows, or with nothing left, goes.
@@ -689,6 +723,18 @@ pub fn taskbar_names(names: &BTreeMap<String, String>) -> BTreeMap<String, Strin
     names
         .iter()
         .filter_map(|(key, name)| Some((Reading::parse(key)?.text(), taskbar_name(name)?)))
+        .collect()
+}
+
+/// Pairs of rates swapped on the taskbar as kept: each by its reading as
+/// saved (`Reading::text`); a reading this version does not know, or one of
+/// a single value, goes.
+pub fn taskbar_swapped(swapped: &BTreeSet<String>) -> BTreeSet<String> {
+    swapped
+        .iter()
+        .filter_map(|key| Reading::parse(key))
+        .filter(|reading| reading.metric.paired())
+        .map(|reading| reading.text())
         .collect()
 }
 
@@ -703,12 +749,14 @@ impl Default for TaskbarMonitor {
             place: TaskbarPlace::default(),
             style: TaskbarStyle::default(),
             size: TaskbarSize::default(),
+            font: String::new(),
             rows: 2,
             colored: false,
             opacity: 100,
             display: String::new(),
             format: ValueFormat::default(),
             names: BTreeMap::new(),
+            swapped: BTreeSet::new(),
         }
     }
 }
@@ -727,9 +775,30 @@ where
 mod tests {
     use super::{
         Decimals, Limit, Metric, TaskbarMonitor, TaskbarStyle, Thresholds, ValueFormat,
-        taskbar_name, taskbar_names,
+        font_family, taskbar_name, taskbar_names, taskbar_swapped,
     };
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn a_font_is_kept_by_name_and_one_that_does_not_read_is_the_default() {
+        let read = |font: serde_json::Value| -> TaskbarMonitor {
+            serde_json::from_value(serde_json::json!({ "style": "curves", "font": font })).unwrap()
+        };
+        assert_eq!(read(serde_json::json!("Contoso Sans")).font, "Contoso Sans");
+        let edited = read(serde_json::json!(12));
+        assert_eq!(edited.font, "");
+        assert_eq!(edited.style, TaskbarStyle::Curves);
+        assert_eq!(TaskbarMonitor::default().font, "");
+
+        assert_eq!(
+            font_family("  Contoso Sans "),
+            Some("Contoso Sans".to_owned())
+        );
+        assert_eq!(font_family("   "), None);
+        assert_eq!(font_family("Contoso\u{7}Sans"), None);
+        assert_eq!(font_family(&"x".repeat(256)).map(|n| n.len()), Some(256));
+        assert_eq!(font_family(&"x".repeat(257)), None);
+    }
 
     #[test]
     fn a_format_that_does_not_read_is_the_default_and_keeps_the_rest() {
@@ -808,6 +877,38 @@ mod tests {
         let edited = read(serde_json::json!({ "cpu": 3 }));
         assert_eq!(edited.style, TaskbarStyle::Curves);
         assert!(edited.names.is_empty());
+    }
+
+    #[test]
+    fn only_pairs_of_rates_are_kept_swapped_and_a_set_that_does_not_read_is_empty() {
+        let swapped = [
+            "network",
+            "disk@nvme|Contoso|1",
+            "cpu",
+            "network@",
+            "sideways",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        assert_eq!(
+            taskbar_swapped(&swapped),
+            // An empty device is the default one's; a single value and an
+            // unknown metric go.
+            ["disk@nvme|Contoso|1", "network"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        );
+        let read = |swapped: serde_json::Value| -> TaskbarMonitor {
+            serde_json::from_value(serde_json::json!({ "style": "curves", "swapped": swapped }))
+                .unwrap()
+        };
+        assert_eq!(read(serde_json::json!(["network"])).swapped.len(), 1);
+        let edited = read(serde_json::json!({ "network": true }));
+        assert_eq!(edited.style, TaskbarStyle::Curves);
+        assert!(edited.swapped.is_empty());
+        assert!(TaskbarMonitor::default().swapped.is_empty());
     }
 
     #[test]

@@ -102,7 +102,7 @@ product_icons! {
     "DashboardIcon" => LayoutDashboard,
     "TimerIcon" => Timer,
     "BellIcon" => Bell,
-    "TransferIcon" => ArrowUpDown,
+    "TransferIcon" | "SwapIcon" => ArrowUpDown,
     "ByteUnitIcon" => Binary,
     // The filled one is the same outline, filled as it is loaded (`icon_path`).
     "StarIcon" | "StarFilledIcon" => Star,
@@ -124,6 +124,8 @@ product_icons! {
     "PointerIcon" => MousePointer2,
     "ColumnsIcon" => Columns3,
     "FontSizeIcon" => ALargeSmall,
+    "FontFamilyIcon" => Type,
+    "MonoFontIcon" => Code,
     "NumberFormatIcon" => DecimalsArrowRight,
     "InterfaceScaleIcon" => ZoomIn,
     "GripIcon" => GripVertical,

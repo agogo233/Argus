@@ -23,13 +23,19 @@ impl Desktop {
             });
         }
         if let Some(wheel) = control.get("wheel") {
-            // A mouse-wheel notch at a point (test only): {"x":…,"y":…,"lines":…}.
-            let event = ScrollEvent {
-                position: point(px(number(wheel, "x") as f32), px(number(wheel, "y") as f32)),
-                delta: ScrollDelta::Lines(point(
+            // A mouse-wheel notch at a point (test only): {"x":…,"y":…,"lines":…},
+            // or {"pages":…} as from a wheel set to scroll one screen at a time.
+            let delta = if wheel.get("pages").is_some() {
+                ScrollDelta::Pages(point(0., number(wheel, "pages") as f32))
+            } else {
+                ScrollDelta::Lines(point(
                     number(wheel, "linesX") as f32,
                     number(wheel, "lines") as f32,
-                )),
+                ))
+            };
+            let event = ScrollEvent {
+                position: point(px(number(wheel, "x") as f32), px(number(wheel, "y") as f32)),
+                delta,
                 modifiers: Modifiers {
                     shift: boolean(wheel, "shift"),
                     ..Default::default()
@@ -41,6 +47,22 @@ impl Desktop {
                 if let Some(ms) = scrollbar::trace_ms() {
                     println!("{}", json!({"event":"wheel","ms":ms}));
                 }
+                window.dispatch_event(PlatformInput::Scroll(event), cx);
+            });
+        }
+        if self.options.fixture.is_some()
+            && let Some(wheel) = control.get("menuWheel")
+            && let Some(position) =
+                self.scrollable_menu_center(wheel["surface"].as_str().unwrap_or("submenu"))
+        {
+            let event = ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., number(wheel, "lines") as f32)),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            };
+            window.defer(cx, move |window, cx| {
                 window.dispatch_event(PlatformInput::Scroll(event), cx);
             });
         }
@@ -157,6 +179,17 @@ impl Desktop {
         // Presses act on what they reach, as keys do: with a fixture only, where
         // commands to processes and the system are not carried out (`request`).
         let presses = self.options.fixture.is_some();
+        if presses && let Some(click) = control.get("menuClick") {
+            let surface = click["surface"].as_str().unwrap_or("submenu");
+            let item_index = click["index"].as_u64().unwrap_or(0) as usize;
+            if let Some(position) = self.scrollable_menu_item_center(surface, item_index) {
+                pointer.extend([
+                    moved(position, None),
+                    press(position, true),
+                    press(position, false),
+                ]);
+            }
+        }
         if presses && let Some(bounds) = anchor(&control["clickAnchor"]) {
             let at = bounds.center();
             pointer.extend([moved(at, None), press(at, true), press(at, false)]);

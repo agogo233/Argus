@@ -91,12 +91,15 @@ impl Fixture {
                     ..Default::default()
                 },
                 display: String::new(),
+                font: String::new(),
                 groups,
+                format: Default::default(),
                 revision: 1,
                 closed: false,
             }),
             control: AtomicIsize::new(0),
             done: (Mutex::new(false), Condvar::new()),
+            test_hover: Mutex::new(None),
         });
         let mut worker = Worker::new(shared, host, true);
         worker.host = Some(Host {
@@ -105,6 +108,7 @@ impl Fixture {
             wanted: String::new(),
             fallback: false,
             primary: false,
+            changes: 0,
         });
         Self {
             host,

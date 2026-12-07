@@ -5,7 +5,7 @@
 //! lanes, goes to the live process or copies its name and PIDs.
 use super::state::{Section, TableMode};
 use super::*;
-use argus_core::history::{FrameProcess, HistoryFrame, HistoryTable, TableProcess};
+use argus_core::history::{FrameProcess, GpuAdapterUse, HistoryFrame, HistoryTable, TableProcess};
 use widgets::Tone;
 
 /// Points in each process's trend.
@@ -126,6 +126,19 @@ pub(super) trait Recorded {
     /// Its reading by a column's key, as recorded; none where the column is
     /// not recorded for it.
     fn reading(&self, key: &str) -> Option<f64>;
+    /// Its GPU use on one adapter (`gpu.<id>.util`), in percent; none where
+    /// part of its GPU use was recorded without its adapter.
+    fn gpu_on(&self, adapter: &str) -> Option<f64>;
+}
+
+/// The use on `adapter` of the uses recorded by adapter, unless `untold`
+/// use was not.
+fn use_on(uses: &[GpuAdapterUse], untold: f64, adapter: &str) -> Option<f64> {
+    (untold <= 0.).then(|| {
+        uses.iter()
+            .find(|u| u.adapter == adapter)
+            .map_or(0., |u| u.gpu)
+    })
 }
 
 /// A reading that is a number.
@@ -162,6 +175,10 @@ impl Recorded for FrameProcess {
             _ => None,
         }
     }
+
+    fn gpu_on(&self, adapter: &str) -> Option<f64> {
+        use_on(&self.gpu_adapters, f64::from(self.gpu_untold), adapter)
+    }
 }
 
 impl Recorded for TableProcess {
@@ -196,6 +213,10 @@ impl Recorded for TableProcess {
             "handles" => self.handles.map(f64::from),
             _ => None,
         }
+    }
+
+    fn gpu_on(&self, adapter: &str) -> Option<f64> {
+        use_on(&self.gpu_adapters, self.gpu_untold, adapter)
     }
 }
 
@@ -1849,7 +1870,12 @@ impl Desktop {
         } else {
             " ↑"
         };
-        let next = if active { !descending } else { key != "name" };
+        let column = tables::SortColumn::of(Page::History, key);
+        let next = match column {
+            Some(_) if active => !descending,
+            Some(column) => column.descending_first(),
+            None => descending,
+        };
         div()
             .id(SharedString::from(format!("history-head-{key}")))
             .px(px(8.))
@@ -1865,7 +1891,7 @@ impl Desktop {
             })
             .child(div().truncate().child(format!("{name}{arrow}")))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(key) = tables::SortColumn::of(Page::History, key) {
+                if let Some(key) = column {
                     let order = tables::Sort {
                         key,
                         descending: next,
@@ -1914,4 +1940,22 @@ fn sparkline(trend: Option<Rc<Vec<Option<f64>>>>, color: Hsla) -> AnyElement {
         .size_full(),
     )
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports keep the glob-imported GPUI `test` macro out of scope.
+    use super::{MOMENT, Page, RANGE, tables};
+
+    #[test]
+    fn every_column_header_sorts() {
+        for key in std::iter::once("name").chain(MOMENT.iter().chain(&RANGE).map(|c| c.key)) {
+            let Some(column) = tables::SortColumn::of(Page::History, key) else {
+                panic!("history column {key} does not sort");
+            };
+            assert_eq!(column.field(), key);
+            // Figures open with the highest first, the name from A.
+            assert_eq!(column.descending_first(), key != "name");
+        }
+    }
 }

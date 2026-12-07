@@ -54,6 +54,13 @@ pub(in crate::frontend) struct OpenSelect {
     pub again: Option<usize>,
 }
 
+impl OpenSelect {
+    fn activate(&mut self, index: usize) {
+        self.active = index;
+        self.scroll.scroll_to_item(index);
+    }
+}
+
 /// The show/hide hotkey card's recording session.
 #[derive(Default)]
 pub(in crate::frontend) struct HotkeyCard {
@@ -467,7 +474,7 @@ pub(in crate::frontend) fn tooltip(
     cx: &mut App,
 ) -> AnyView {
     let view =
-        tooltip_text(gpui_kit::component::tooltip::Tooltip::new(text.into()), cx).build(window, cx);
+        tooltip_text(gpui_kit::component::tooltip::Tooltip::new(text.into())).build(window, cx);
     cx.new(|_| Hint(view)).into()
 }
 
@@ -477,9 +484,8 @@ pub(in crate::frontend) fn tooltip(
 /// Japanese Yu Gothic UI.
 fn tooltip_text(
     tooltip: gpui_kit::component::tooltip::Tooltip,
-    cx: &App,
 ) -> gpui_kit::component::tooltip::Tooltip {
-    let (family, fallbacks) = theme::tooltip_font(cx);
+    let (family, fallbacks) = theme::tooltip_font();
     let mut tooltip = tooltip
         // Keep hover surfaces shadow-free: 904bc43 / 77251a2 avoid the
         // screen-only halo reported on NVIDIA composition over Mica.
@@ -502,7 +508,7 @@ pub(in crate::frontend) fn wrapping_tooltip(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyView {
-    let (family, fallbacks) = theme::tooltip_font(cx);
+    let (family, fallbacks) = theme::tooltip_font();
     let mut tooltip_font = font(family);
     tooltip_font.fallbacks = Some(fallbacks);
     tooltip_font.features = theme::tabular();
@@ -524,12 +530,9 @@ pub(in crate::frontend) fn wrapping_tooltip(
                 .width
         })
         .fold(px(0.), Pixels::max);
-    let view = tooltip_text(
-        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
-            div().when(natural > max, |d| d.w(max)).child(text.clone())
-        }),
-        cx,
-    )
+    let view = tooltip_text(gpui_kit::component::tooltip::Tooltip::element(
+        move |_, _| div().when(natural > max, |d| d.w(max)).child(text.clone()),
+    ))
     .build(window, cx);
     cx.new(|_| Hint(view)).into()
 }
@@ -1274,7 +1277,7 @@ impl Desktop {
             |this: &mut Desktop, delta: isize, window: &mut Window, cx: &mut Context<Desktop>| {
                 if let Some(open) = &mut this.overlay.select {
                     let last = open.options.len().saturating_sub(1) as isize;
-                    open.active = (open.active as isize + delta).clamp(0, last) as usize;
+                    open.activate((open.active as isize + delta).clamp(0, last) as usize);
                     window.refresh();
                     cx.notify();
                 }
@@ -1429,8 +1432,8 @@ impl Desktop {
                     return;
                 };
                 match event.keystroke.key.as_str() {
-                    "home" => open.active = 0,
-                    "end" => open.active = open.options.len().saturating_sub(1),
+                    "home" => open.activate(0),
+                    "end" => open.activate(open.options.len().saturating_sub(1)),
                     "tab" => this.close_select(),
                     _ => return,
                 }
@@ -1459,17 +1462,19 @@ impl Desktop {
             .get(&id)
             .copied()
             .unwrap_or_default();
-        self.overlay.select = Some(OpenSelect {
+        let mut open = OpenSelect {
             id,
             options,
             selected,
-            active: selected.unwrap_or(0),
+            active: 0,
             anchor,
             pick,
             opened: Instant::now(),
             scroll: ScrollHandle::new(),
             again,
-        });
+        };
+        open.activate(selected.unwrap_or(0));
+        self.overlay.select = Some(open);
     }
 
     /// The keys of an open drop-down whose control does not hold the focus
@@ -1485,10 +1490,10 @@ impl Desktop {
         };
         let last = open.options.len().saturating_sub(1);
         match key {
-            "up" => open.active = open.active.saturating_sub(1),
-            "down" => open.active = (open.active + 1).min(last),
-            "home" => open.active = 0,
-            "end" => open.active = last,
+            "up" => open.activate(open.active.saturating_sub(1)),
+            "down" => open.activate((open.active + 1).min(last)),
+            "home" => open.activate(0),
+            "end" => open.activate(last),
             "enter" | "space" => {
                 self.pick_select(None, window, cx);
                 return true;
@@ -1731,7 +1736,7 @@ impl Desktop {
         );
         window.request_animation_frame();
         let shift = (1. - progress) * self.nav.page_direction;
-        let offset = if self.nav.nav_top {
+        let offset = if self.navigation_at_top(window) {
             point(px(shift * 32.), px(0.))
         } else {
             point(px(0.), px(shift * 24.))
@@ -1792,4 +1797,66 @@ pub(in crate::frontend) fn flyout_shadow(dark: bool) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod select_tests {
+    use super::OpenSelect;
+    use gpui_test::{
+        AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+        StatefulInteractiveElement, Styled, TestAppContext, Window, div, px,
+    };
+    use std::{rc::Rc, time::Instant};
+
+    struct Options(ScrollHandle);
+
+    impl Render for Options {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("options")
+                    .w(px(100.))
+                    .h(px(96.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .children((0..9).map(|_| div().h(px(32.)))),
+            )
+        }
+    }
+
+    #[test]
+    fn active_option_scrolls_into_view_on_open_and_keyboard_moves() {
+        let mut cx = TestAppContext::single();
+        let mut open = OpenSelect {
+            id: "select".into(),
+            options: (0..9).map(|i| i.to_string()).collect(),
+            selected: Some(8),
+            active: 0,
+            anchor: Default::default(),
+            pick: Rc::new(|_, _, _, _| {}),
+            opened: Instant::now(),
+            scroll: ScrollHandle::new(),
+            again: None,
+        };
+        open.activate(8);
+        let window = cx.add_window(|_, _| Options(open.scroll.clone()));
+        let mut check = |open: &OpenSelect| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            let item = open.scroll.bounds_for_item(open.active).unwrap();
+            let view = open.scroll.bounds();
+            let offset = open.scroll.offset().y;
+            assert!(item.top() + offset >= view.top() && item.bottom() + offset <= view.bottom());
+        };
+        check(&open);
+        open.activate(0);
+        check(&open);
+        for i in 1..9 {
+            open.activate(i);
+            check(&open);
+        }
+    }
 }

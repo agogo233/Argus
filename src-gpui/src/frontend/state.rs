@@ -4,6 +4,13 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::frontend) struct ProcessChromeMeasurement {
+    pub bar_width: Pixels,
+    pub reserved_height: Pixels,
+    pub top_navigation: bool,
+}
+
 /// Process list state: rows, query/view/sort/folds, row selection/picks,
 /// details pane sizing, process icons, and window picker tracking.
 pub(in crate::frontend) struct ProcessPageState {
@@ -28,6 +35,7 @@ pub(in crate::frontend) struct ProcessPageState {
     /// Full process page height, independent of whether the overview band
     /// exists; `None` until the page area was first laid out.
     pub page_height: Rc<Cell<Option<Pixels>>>,
+    pub regular_chrome: Rc<Cell<Option<ProcessChromeMeasurement>>>,
     pub selected: HashMap<Page, String>,
     /// Process rows picked together with the selected one (`picks`).
     pub picks: argus_view_logic::selection::Picks,
@@ -311,8 +319,26 @@ pub(in crate::frontend) struct OverlayModalState {
     pub privilege_damage_noticed: bool,
     /// Whether an unexpected service stop warning toast was already shown this run.
     pub privilege_stop_noticed: bool,
+    /// The service manager's answer, still to come, on whether the service
+    /// stopped once the kernel sensors lost it (`Desktop::notice_service_stop`).
+    pub privilege_stop_check: Option<smol::Task<bool>>,
     /// Sample timestamp when the last privileged service action finished.
     pub privilege_acted_at: Option<i64>,
+    /// The installed families the font dialog lists.
+    pub fonts: FontCatalog,
+}
+
+/// The installed font families the font dialog lists, read off the
+/// interface's thread (`system_fonts::installed_families`) each time it opens;
+/// the last list shows meanwhile, if it was read in the same language.
+#[derive(Default)]
+pub(in crate::frontend) struct FontCatalog {
+    pub families: Option<(
+        argus_core::i18n::Locale,
+        Rc<Vec<argus_view_logic::fonts::Family>>,
+    )>,
+    pub reading: Option<Task<()>>,
+    pub scroll: UniformListScrollHandle,
 }
 
 /// RAII guard that pops/truncates entries pushed onto `ChartRuntime::lives` on drop.

@@ -31,7 +31,7 @@ use windows::{
 use crate::{
     native_runtime::{Host, HostEvent},
     sampler::{Control, WindowState},
-    settings::{Metric, Settings, TaskbarMonitor, Theme, Thresholds},
+    settings::{Metric, Settings, TaskbarMonitor, Theme, Thresholds, ValueFormat},
 };
 
 use crate::tray_anchor;
@@ -44,6 +44,7 @@ pub(crate) use foreground::{ignored_pointer, ignores_pointer};
 pub(crate) use gdi_icon::{TaskbarGroup, TaskbarLook, clear_preview_painter};
 pub use gdi_icon::{taskbar_color, taskbar_preview};
 pub use main_wndproc::{mark_right_press, right_press, sample_anchor, tray_hover};
+pub(crate) use taskbar_draw::default_family as taskbar_default_family;
 pub(crate) use tray_anchor::Anchor;
 
 use foreground::unhook_foreground;
@@ -418,14 +419,26 @@ pub fn apply_taskbar_monitor(app: &Host, monitor: &TaskbarMonitor) {
     }
     let look = TaskbarLook::from(monitor);
     if let Some(running) = running.as_ref() {
-        running.place(monitor.place, look, monitor.display.clone());
+        running.place(
+            monitor.place,
+            look,
+            monitor.display.clone(),
+            monitor.font.clone(),
+        );
         return;
     }
     let Some(main) = app.get_window("main").and_then(|window| window.hwnd().ok()) else {
         return;
     };
     let test = std::env::args().any(|arg| arg == "--test");
-    match taskbar::Monitor::spawn(main, monitor.place, look, monitor.display.clone(), test) {
+    match taskbar::Monitor::spawn(
+        main,
+        monitor.place,
+        look,
+        monitor.display.clone(),
+        monitor.font.clone(),
+        test,
+    ) {
         Ok(started) => *running = Some(started),
         Err(error) => argus_core::diagnostics::warn(
             "taskbar monitor creation",
@@ -471,9 +484,9 @@ pub fn taskbar_cut() -> Vec<String> {
 }
 
 /// New readings for the taskbar monitor, one group per metric it shows.
-pub fn set_taskbar_readings(groups: Vec<TaskbarGroup>) {
+pub fn set_taskbar_readings(groups: Vec<TaskbarGroup>, format: ValueFormat) {
     if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
-        monitor.readings(groups);
+        monitor.readings(groups, format);
     }
 }
 
@@ -489,19 +502,42 @@ pub fn taskbar_monitor_rect() -> Option<[i32; 4]> {
     taskbar::shown_rect()
 }
 
-/// What the pointer rests on in the taskbar monitor (a reading or the mark
-/// counting those cut), and where the card about it opens: beside it, as a
-/// tray flyout beside the tray icon.
+/// What the pointer rests on in the taskbar monitor (a block of readings
+/// of one device, by its first, or the mark counting those cut), and where
+/// the card about it opens: beside it, as a tray flyout beside the tray
+/// icon.
 pub fn taskbar_hovered() -> Option<(TaskbarTarget, Anchor)> {
     let hovered = taskbar::hovered()?;
     Some((hovered.target, anchor_of(hovered.rect)))
 }
 
-/// Where the card about `target` opens while the taskbar monitor shows
-/// it, as if the pointer rested there: for tests, whose instances do not
-/// receive the system's pointer (`taskbarCard`).
-pub fn taskbar_spot(target: &TaskbarTarget) -> Option<Anchor> {
-    taskbar::spot(target).map(anchor_of)
+/// The block `target` is in and where the card about it opens while the
+/// taskbar monitor shows it, as if the pointer rested there: for tests,
+/// whose instances do not receive the system's pointer (`taskbarCard`).
+pub fn rest_on_test_taskbar(target: TaskbarTarget) -> Option<(TaskbarTarget, Anchor)> {
+    let spot = taskbar::spot(&target)
+        .map(|(block, rect)| (block, anchor_of(rect)))
+        .or_else(|| taskbar_monitor_anchor().map(|anchor| (target, anchor)))?;
+    // Synthetic rests bypass the native Rest message that arms the close event.
+    RUNTIME.taskbar_card.store(true, Ordering::Relaxed);
+    Some(spot)
+}
+
+/// A test's pointer on `target` of the taskbar monitor, or off the monitor
+/// for none: what it is on lights up as under the system's pointer
+/// (`taskbarHover`).
+pub fn set_test_taskbar_hover(target: Option<TaskbarTarget>) {
+    if let Some(monitor) = RUNTIME.taskbar.lock().unwrap().as_ref() {
+        monitor.test_hover(target);
+    }
+}
+
+/// What lit up under the pointer as the taskbar monitor was last drawn
+/// (a block of readings, by its first, or the mark), and where in its
+/// window, physical pixels (left, top, right, bottom): all of it, and each
+/// part (`Glow::rects`).
+pub fn taskbar_lit() -> Option<(TaskbarTarget, [i32; 4], Vec<[i32; 4]>)> {
+    taskbar::lit().map(|lit| (lit.target.clone(), lit.bounds(), lit.rects))
 }
 
 fn anchor_of(rect: [i32; 4]) -> Anchor {

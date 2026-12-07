@@ -9,6 +9,7 @@ mod settings;
 mod vitals;
 pub(in crate::frontend) mod watch;
 use super::*;
+use argus_view_logic::fonts::FontRole;
 pub(super) use details::{cpu_time, date_time};
 use gpui_kit::component::ActiveTheme;
 impl Desktop {
@@ -385,7 +386,7 @@ impl Desktop {
         // Like showService: a remembered search or filter must not
         // hide the service being shown.
         self.clear_search(window, cx);
-        self.set_filter("services", "all", cx);
+        self.clear_filters(Page::Services, cx);
         self.process.selected.insert(Page::Services, name.into());
     }
 
@@ -635,6 +636,21 @@ impl Desktop {
                 appearance::apply_font_size(size);
                 // Applying the theme again carries the size to the components;
                 // every view draws its text again.
+                self.set_theme(self.nav.palette.dark, window, cx);
+                window.refresh();
+                return;
+            }
+            appearance::FONT_FAMILY | appearance::MONO_FAMILY => {
+                let Some(role) = FontRole::of_key(key) else {
+                    return;
+                };
+                // Null for the theme's family: a name that is no family's
+                // saves as that too.
+                let family = argus_view_logic::fonts::saved(&value);
+                self.prefs.set(key, &family);
+                theme::choose_font(role, family);
+                // As for the font size; measurements kept across frames
+                // follow `theme::font_epoch`.
                 self.set_theme(self.nav.palette.dark, window, cx);
                 window.refresh();
                 return;

@@ -173,8 +173,8 @@ impl From<TrayMenu> for String {
 pub use argus_core::monitors::{
     Decimals, DeskGrouping, DeskLayout, DeskStyle, DesktopMonitor, LIMIT_HOLDS, Limit, MAX_AVERAGE,
     MAX_TASKBAR_NAME, MONITOR_OPACITIES, Metric, Reading, TaskbarMonitor, TaskbarPlace,
-    TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, lenient_metrics, lenient_monitor,
-    lenient_order, taskbar_name, taskbar_names,
+    TaskbarSize, TaskbarStyle, Thresholds, ValueFormat, font_family, lenient_metrics,
+    lenient_monitor, lenient_order, taskbar_name, taskbar_names, taskbar_swapped,
 };
 
 /// Which releases count as updates.
@@ -450,6 +450,8 @@ impl Settings {
         self.taskbar_monitor.rows = self.taskbar_monitor.rows.clamp(1, 2);
         self.taskbar_monitor.format = self.taskbar_monitor.format.sanitized();
         self.taskbar_monitor.names = taskbar_names(&self.taskbar_monitor.names);
+        self.taskbar_monitor.swapped = taskbar_swapped(&self.taskbar_monitor.swapped);
+        self.taskbar_monitor.font = font_family(&self.taskbar_monitor.font).unwrap_or_default();
         // A hand edit to a limit: values that cannot be used, holds on offer
         // nowhere.
         self.thresholds = std::mem::take(&mut self.thresholds).sanitized();
@@ -739,6 +741,7 @@ mod tests {
             .taskbar_monitor
             .names
             .insert("cpuTemperature".into(), "CPU 温度".into());
+        sparse.taskbar_monitor.swapped.insert("network".into());
         let written: serde_json::Value = serde_json::from_slice(&saved(&sparse).unwrap()).unwrap();
         assert_eq!(
             written["taskbarMonitor"]["format"],
@@ -748,12 +751,15 @@ mod tests {
             written["taskbarMonitor"]["names"],
             serde_json::json!({ "cpuTemperature": "CPU 温度" })
         );
-        assert!(
-            serde_json::from_slice::<serde_json::Value>(&saved(&Settings::default()).unwrap())
-                .unwrap()
-                .pointer("/taskbarMonitor/names")
-                .is_none()
+        assert_eq!(
+            written["taskbarMonitor"]["swapped"],
+            serde_json::json!(["network"])
         );
+        let usual =
+            serde_json::from_slice::<serde_json::Value>(&saved(&Settings::default()).unwrap())
+                .unwrap();
+        assert!(usual.pointer("/taskbarMonitor/names").is_none());
+        assert!(usual.pointer("/taskbarMonitor/swapped").is_none());
         let restored: Settings = serde_json::from_slice(&saved(&sparse).unwrap()).unwrap();
         assert_eq!(restored.taskbar_monitor, sparse.taskbar_monitor);
         // Everything round-trips.
@@ -797,6 +803,8 @@ mod tests {
                     average: 2,
                 },
                 names: std::collections::BTreeMap::from([("gpuTemperature".into(), "显卡".into())]),
+                swapped: std::collections::BTreeSet::from(["disk".into()]),
+                font: "Contoso Sans".into(),
             },
             ..Settings::default()
         };
@@ -1055,6 +1063,26 @@ mod tests {
             tb_state.names,
             [("cpu".to_owned(), "处理器".to_owned())].into()
         );
+        // Swapped pairs replace those saved, single values left out.
+        tb_state.swapped.insert("disk".into());
+        TaskbarMonitorPatch {
+            swapped: Some(["network".to_owned(), "memory".to_owned()].into()),
+            ..Default::default()
+        }
+        .apply(&mut tb_state);
+        assert_eq!(tb_state.swapped, ["network".to_owned()].into());
+        // A font by its trimmed name; an empty one is the default again.
+        let font = |name: &str, state: &mut TaskbarMonitor| {
+            TaskbarMonitorPatch {
+                font: Some(name.to_owned()),
+                ..Default::default()
+            }
+            .apply(state)
+        };
+        font(" Contoso Sans ", &mut tb_state);
+        assert_eq!(tb_state.font, "Contoso Sans");
+        font("", &mut tb_state);
+        assert_eq!(tb_state.font, "");
     }
 
     #[test]

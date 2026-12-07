@@ -20,9 +20,9 @@
 //! of that room, centred in the column: changing values seldom move it. A
 //! taskbar narrower than 32 px (at 100 %) shows nothing.
 use super::{
-    Cell, Fonts, Group, Layout, Look, Mark, Paint, Pill, Reserve, Run, Shade, Spot, Style, Target,
-    Tile, Tone, curve_paint, figure, figure_width, font_size, held, keys, label_value_paint,
-    size_scale, split, value_paint,
+    Cell, Fonts, Group, Layout, Lit, Look, Mark, Paint, Pill, Reserve, Run, Shade, Shape, Spot,
+    Style, Target, Tile, Tone, curve_paint, figure, figure_width, font_size, held, keys,
+    label_value_paint, size_scale, split, value_paint,
 };
 use std::time::Instant;
 
@@ -74,12 +74,14 @@ pub fn lay_out_column(
         scale,
         colored: look.colored && style == Style::Labels,
         key,
+        width,
         left: 0,
         right: width,
         y: 0,
         runs: Vec::new(),
         ends: Vec::new(),
         gap: 0,
+        lit: Vec::new(),
     };
     let pad = match style {
         Style::Labels => column.labels(groups),
@@ -114,6 +116,7 @@ pub fn lay_out_column(
         layout.width = 0;
         return layout;
     };
+    layout.lit = std::mem::take(&mut column.lit);
     column.runs.truncate(runs);
     layout.tiles.truncate(fit);
     layout.pills.truncate(fit);
@@ -130,6 +133,7 @@ pub fn lay_out_column(
         [width, layout.height],
         layout.more.is_some(),
     );
+    layout.light_shown(groups);
     layout.runs = column.runs;
     layout
 }
@@ -156,6 +160,7 @@ fn spots_down(
         if let Some(cell) = groups.get(place).and_then(|group| group.cells.first()) {
             spots.push(Spot {
                 target: Target::Reading(cell.key.clone()),
+                reading: Target::Reading(cell.key.clone()),
                 rect: [0, top, width, bottom],
             });
         }
@@ -164,6 +169,7 @@ fn spots_down(
     if more {
         spots.push(Spot {
             target: Target::More,
+            reading: Target::More,
             rect: [0, top, width, height],
         });
     }
@@ -217,6 +223,8 @@ struct Column<'a, F: Fonts> {
     colored: bool,
     /// The style, where a value keeps its room (`Cell::kept`).
     key: &'static str,
+    /// The column's whole width; its lines lie between `left` and `right`.
+    width: i32,
     left: i32,
     right: i32,
     /// Where the next line starts.
@@ -227,6 +235,8 @@ struct Column<'a, F: Fonts> {
     ends: Vec<(i32, usize, usize)>,
     /// The space between two readings.
     gap: i32,
+    /// What lights up of each reading laid out (`Layout::lit`).
+    lit: Vec<Lit>,
 }
 
 /// A line's height for text `size` pixels high.
@@ -537,6 +547,27 @@ impl<F: Fonts> Column<'_, F> {
         self.ends.push((self.y, self.runs.len(), place));
     }
 
+    /// Notes what lights up of `group`'s reading under the pointer.
+    fn light(&mut self, group: &Group, rect: [i32; 4], shape: Shape) {
+        if let Some(first) = group.cells.first() {
+            self.lit.push(Lit {
+                target: Target::Reading(first.key.clone()),
+                rect,
+                shape,
+            });
+        }
+    }
+
+    /// Notes that the text of `group`'s reading, from `top` down to the
+    /// line laid out last, lights up under the pointer across the column
+    /// and a little above and below, no further than halfway to the next
+    /// reading.
+    fn light_text(&mut self, group: &Group, top: i32) {
+        let around = self.px(4.).min(self.gap / 2);
+        let rect = [0, top - around, self.width, self.y + around];
+        self.light(group, rect, Shape::Button);
+    }
+
     /// Labels: a name in its device's colour over its value. The padding
     /// at the column's ends.
     fn labels(&mut self, groups: &[Group]) -> i32 {
@@ -554,6 +585,7 @@ impl<F: Fonts> Column<'_, F> {
             if before.is_some() {
                 self.y += gap;
             }
+            let top = self.y;
             match group.cells.as_slice() {
                 [cell] => {
                     // A reading of no device (an uptime) has no colour to
@@ -578,6 +610,7 @@ impl<F: Fonts> Column<'_, F> {
                 }
                 _ => self.rates(group, sizes),
             }
+            self.light_text(group, top);
             before = group.cells.last();
             self.ended(place);
         }
@@ -604,6 +637,7 @@ impl<F: Fonts> Column<'_, F> {
             if std::mem::replace(&mut any, true) {
                 self.y += gap;
             }
+            let top = self.y;
             match group.cells.as_slice() {
                 [cell] => {
                     // In its device's colour even when the value is amber.
@@ -618,6 +652,7 @@ impl<F: Fonts> Column<'_, F> {
                 }
                 _ => self.rates(group, body),
             }
+            self.light_text(group, top);
             self.ended(place);
         }
         pad
@@ -670,6 +705,7 @@ impl<F: Fonts> Column<'_, F> {
                 history: group.history.clone(),
                 paint: curve_paint(group),
             });
+            self.light(group, [left, top, right, self.y], Shape::Tile);
             self.ended(place);
         }
         pad
@@ -726,6 +762,7 @@ impl<F: Fonts> Column<'_, F> {
                 dot,
                 paint,
             });
+            self.light(group, [left, top, right, self.y], Shape::Pill);
             self.ended(place);
         }
         pad
@@ -854,6 +891,85 @@ mod tests {
             let mark = short.at(24, short.height - 1);
             assert_eq!(mark, Some(&Target::More), "{style:?}");
         }
+    }
+
+    #[test]
+    fn a_reading_lights_up_across_the_column_or_its_own_tile_or_capsule() {
+        use super::{Shape, Target};
+        let groups = readings("41%", "12.4 MB/s");
+        let reading = |key: &str| Target::Reading(key.into());
+        for style in STYLES {
+            let whole = lay_out_column(&groups, 48, 1., style, &Scaled, None);
+            for key in ["CPU", "network"] {
+                let lit = whole.lit(&reading(key)).unwrap();
+                let [_, top, _, bottom] = whole.span(&reading(key)).unwrap();
+                let [lit_left, lit_top, lit_right, lit_bottom] = lit.bounds();
+                assert!(top <= lit_top && lit_bottom <= bottom, "{style:?} {key}");
+                match style {
+                    Style::Curves => assert_eq!(lit.shape, Shape::Tile),
+                    Style::Capsules => assert_eq!(lit.shape, Shape::Pill),
+                    // Across the whole width: the drawing keeps it clear of
+                    // the taskbar's edges.
+                    _ => assert_eq!(
+                        (lit.shape, lit_left, lit_right),
+                        (Shape::Button, 0, 48),
+                        "{style:?}"
+                    ),
+                }
+            }
+            assert!(whole.lit(&Target::More).is_none(), "{style:?}");
+            // A pixel short: the rates are cut and light up no more; the
+            // mark lights up its own fill.
+            let room = whole.height - 1;
+            let short = lay_out_in(&groups, 48, 1., look(style), &Scaled, None, room);
+            assert_eq!(short.lit(&reading("network")), None, "{style:?}");
+            let mark = short.lit(&Target::More).unwrap();
+            assert_eq!(mark.rects, [short.more.as_ref().unwrap().rect], "{style:?}");
+        }
+        let curves = lay_out_column(&groups, 48, 1., Style::Curves, &Scaled, None);
+        let tile = curves.lit(&reading("CPU")).unwrap();
+        assert_eq!(tile.rects, [curves.tiles[0].rect]);
+        let capsules = lay_out_column(&groups, 48, 1., Style::Capsules, &Scaled, None);
+        let pill = capsules.lit(&reading("network")).unwrap();
+        assert_eq!(pill.rects, [capsules.pills[2].rect]);
+    }
+
+    #[test]
+    fn readings_of_one_device_down_the_column_light_up_as_one() {
+        use super::{Shape, Target};
+        let reading = |key: &str| Target::Reading(key.into());
+        let keyed = |label: &str, key: &str, tone: Tone| {
+            let mut group = single(label, "41%", "100%", tone);
+            group.cells[0].key = key.into();
+            group
+        };
+        let groups = vec![
+            keyed("CPU", "cpu", Tone::Cpu),
+            keyed("Temp", "cpuTemperature", Tone::Cpu),
+            keyed("RAM", "memory", Tone::Memory),
+        ];
+        let labels = lay_out_column(&groups, 48, 1., Style::Labels, &Scaled, None);
+        let cpu = labels.span(&reading("cpu")).unwrap();
+        assert_eq!(labels.span(&reading("cpuTemperature")), Some(cpu));
+        assert_eq!(labels.at(24, cpu[3] - 1), Some(&reading("cpu")));
+        assert_eq!(labels.at(24, cpu[3]), Some(&reading("memory")));
+        // The two readings' lines and the gap between them: one shape.
+        let lit = labels.lit(&reading("cpuTemperature")).unwrap();
+        assert_eq!(
+            (lit.target.clone(), lit.shape),
+            (reading("cpu"), Shape::Button)
+        );
+        assert_eq!(lit.rects.len(), 3);
+        let [first, second, gap] = [lit.rects[0], lit.rects[1], lit.rects[2]];
+        assert_eq!((gap[1], gap[3]), (first[3], second[1]));
+        assert_eq!((gap[0], gap[2]), (0, 48));
+        // Capsules keep apart, lit together.
+        let capsules = lay_out_column(&groups, 48, 1., Style::Capsules, &Scaled, None);
+        let pills = capsules.lit(&reading("cpu")).unwrap();
+        assert_eq!(
+            pills.rects,
+            [capsules.pills[0].rect, capsules.pills[1].rect]
+        );
     }
 
     /// Every character `size` × 0.6 wide; capitals 0.7 of the size high.
