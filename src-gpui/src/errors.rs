@@ -6,7 +6,7 @@ use argus_core::filelock::RestartManagerError;
 use argus_core::handles::{HandleFailure, HandleScanIssue};
 use argus_core::{os_message, tr};
 use argus_service::taskmgr::{self, Cause, ConflictDebugger, ConflictKind, TaskmgrDetail};
-use argus_service::{AdminError, DriverError, ServiceIssue, UnsafeReason};
+use argus_service::{AdminError, DriverError, ForeignDriverReason, ServiceIssue, UnsafeReason};
 
 /// Windows's words for a Win32 code in the interface language where Windows
 /// has them, with the code after them; the code alone where the system has
@@ -214,9 +214,50 @@ pub(crate) fn format_driver_error(error: &DriverError) -> String {
         DriverError::Download => tr!("sensorSetup.download"),
         DriverError::PackageInvalid => tr!("sensorSetup.packageInvalid"),
         DriverError::SignatureInvalid => tr!("sensorSetup.signatureInvalid"),
-        DriverError::ForeignDriver => tr!("sensorSetup.foreignDriver"),
+        DriverError::ForeignDriver { reason } => match reason {
+            Some(ForeignDriverReason::ServiceType) => tr!("sensorSetup.foreignDriverServiceType"),
+            Some(ForeignDriverReason::DriverPath) => tr!("sensorSetup.foreignDriverPath"),
+            Some(ForeignDriverReason::ThirdPartyLocation) => {
+                tr!("sensorSetup.foreignDriverThirdParty")
+            }
+            Some(ForeignDriverReason::VersionIdentity) => {
+                tr!("sensorSetup.foreignDriverIdentity")
+            }
+            None => tr!("sensorSetup.foreignDriver"),
+        },
         DriverError::NotReady => tr!("sensorSetup.notReady"),
-        DriverError::UnsafeDriverPath => tr!("sensorSetup.unsafeDriverPath"),
+        DriverError::UnsafeDriverPath {
+            reason: Some(reason),
+            item: Some(item),
+            path: Some(path),
+            ..
+        } => match (*item, *reason) {
+            (true, UnsafeReason::Writable) => {
+                tr!("sensorSetup.unsafeDriverPathItemWritable", path = path)
+            }
+            (true, UnsafeReason::Owner) => {
+                tr!("sensorSetup.unsafeDriverPathItemOwner", path = path)
+            }
+            (true, UnsafeReason::ReparsePoint) => {
+                tr!("sensorSetup.unsafeDriverPathItemLink", path = path)
+            }
+            (true, UnsafeReason::Permissions) => {
+                tr!("sensorSetup.unsafeDriverPathItemPermissions", path = path)
+            }
+            (false, UnsafeReason::Writable) => {
+                tr!("sensorSetup.unsafeDriverPathWritable", path = path)
+            }
+            (false, UnsafeReason::Owner) => {
+                tr!("sensorSetup.unsafeDriverPathOwner", path = path)
+            }
+            (false, UnsafeReason::ReparsePoint) => {
+                tr!("sensorSetup.unsafeDriverPathLink", path = path)
+            }
+            (false, UnsafeReason::Permissions) => {
+                tr!("sensorSetup.unsafeDriverPathPermissions", path = path)
+            }
+        },
+        DriverError::UnsafeDriverPath { .. } => tr!("sensorSetup.unsafeDriverPath"),
         DriverError::WritableDriverStore => tr!("sensorSetup.writableDriverStore"),
         DriverError::UnsafeSetupPath => tr!("sensorSetup.unsafeSetupPath"),
         DriverError::LegacyLayout => tr!("sensorSetup.legacyLayout"),
@@ -468,5 +509,53 @@ pub(crate) fn format_taskmgr_detail(detail: &TaskmgrDetail) -> String {
         }
         TaskmgrDetail::Service { issue } => format_service_issue(issue),
         TaskmgrDetail::Text { message } => message.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use argus_service::{DriverError, UnsafeReason};
+
+    use super::format_driver_error;
+
+    #[test]
+    fn driver_path_errors_include_the_rejected_directory_and_distinct_reasons() {
+        crate::catalog::register();
+        let target = r"C:\Windows\System32\DriverStore";
+        let mut seen = HashSet::new();
+        for item in [false, true] {
+            for reason in [
+                UnsafeReason::Writable,
+                UnsafeReason::Owner,
+                UnsafeReason::ReparsePoint,
+                UnsafeReason::Permissions,
+            ] {
+                let text = format_driver_error(&DriverError::UnsafeDriverPath {
+                    reason: Some(reason),
+                    item: Some(item),
+                    path: Some(target.into()),
+                    code: Some(0x2000_0130),
+                });
+                assert!(text.contains(target), "missing path in: {text}");
+                assert!(
+                    !text.contains("sensorSetup."),
+                    "unresolved locale key: {text}"
+                );
+                assert!(
+                    seen.insert(text),
+                    "duplicate message for item={item} {reason:?}"
+                );
+            }
+        }
+        let fallback = format_driver_error(&DriverError::UnsafeDriverPath {
+            reason: None,
+            item: None,
+            path: None,
+            code: Some(0x2000_0106),
+        });
+        assert!(!fallback.contains("sensorSetup."));
+        assert!(seen.insert(fallback));
     }
 }

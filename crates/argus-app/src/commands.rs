@@ -33,7 +33,8 @@ use argus_core::{ProcessBirthMs, os_message, tr};
 use crate::config::{BuildKind, manifest};
 use crate::explorer::{self, RestartError};
 use crate::ports::{
-    GraphicsPort, PrivilegeRouter, PrivilegedOperation, PrivilegedReply, PrivilegedRoute, ShellPort,
+    GraphicsPort, KernelSensorError, PrivilegeRouter, PrivilegedOperation, PrivilegedReply,
+    PrivilegedRoute, ShellPort,
 };
 use crate::sampler::{ClearHistoryError, Control, Sampler, StorageController};
 use crate::settings::{
@@ -1123,9 +1124,10 @@ pub fn set_kernel_sensors(
     sampler: &Sampler,
     router: &dyn PrivilegeRouter,
     enabled: bool,
-) -> Result<(), String> {
+    replace: bool,
+) -> Result<(), KernelSensorError> {
     if SENSOR_CHANGE.swap(true, Ordering::AcqRel) {
-        return Err(tr!("sensorSetup.busy"));
+        return Err(tr!("sensorSetup.busy").into());
     }
     struct Change;
     impl Drop for Change {
@@ -1135,16 +1137,18 @@ pub fn set_kernel_sensors(
     }
     let _change = Change;
     if enabled {
-        router.ensure_kernel_sensors_ready().inspect_err(|error| {
-            argus_core::diagnostics::warn(
-                "kernel sensor preparation failed",
-                format!(
-                    "{}; PawnIO state after failure: {}",
-                    argus_core::diagnostics::failure(error),
-                    router.kernel_sensors_diagnostic_status()
-                ),
-            );
-        })?;
+        router
+            .ensure_kernel_sensors_ready(replace)
+            .inspect_err(|error| {
+                argus_core::diagnostics::warn(
+                    "kernel sensor preparation failed",
+                    format!(
+                        "{}; replace={replace}; PawnIO state after failure: {}",
+                        argus_core::diagnostics::failure(&error.message),
+                        router.kernel_sensors_diagnostic_status()
+                    ),
+                );
+            })?;
     }
     store
         .update(|s| s.kernel_sensors = enabled)
@@ -1197,6 +1201,8 @@ pub fn website_page(homepage: &str, locale: Locale, path: &str) -> String {
         Locale::KoKr => "/ko",
         Locale::FrFr => "/fr",
         Locale::RuRu => "/ru",
+        // The website has no Turkish or Portuguese pages yet; English is the closest.
+        Locale::TrTr | Locale::PtBr => "/en",
     };
     format!("{}{folder}{path}", homepage.trim_end_matches('/'))
 }
@@ -1626,7 +1632,7 @@ mod tests {
         fn route(&self, _: &PrivilegedOperation) -> Result<PrivilegedRoute, String> {
             Ok(self.0.clone())
         }
-        fn ensure_kernel_sensors_ready(&self) -> Result<(), String> {
+        fn ensure_kernel_sensors_ready(&self, _: bool) -> Result<(), KernelSensorError> {
             Ok(())
         }
         fn kernel_sensors_diagnostic_status(&self) -> String {
@@ -1752,12 +1758,13 @@ mod tests {
             website_page("https://argustask.com/", Locale::ZhTw, "/download/"),
             "https://argustask.com/zh-TW/download/"
         );
-        // Every language has its own address.
+        // Every language the website offers has its own address.
         let pages = Locale::ALL
             .iter()
+            .filter(|locale| !matches!(locale, Locale::TrTr | Locale::PtBr))
             .map(|locale| website_page("https://argustask.com", *locale, "/download/"))
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(pages.len(), Locale::ALL.len());
+        assert_eq!(pages.len(), Locale::ALL.len() - 2);
         assert_eq!(
             website_page("https://argustask.com", Locale::KoKr, "/download/"),
             "https://argustask.com/ko/download/"

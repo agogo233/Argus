@@ -21,6 +21,8 @@ pub(super) fn source(locale: Locale) -> &'static str {
         Locale::KoKr => include_str!("../../../changelog/ko-KR.md"),
         Locale::FrFr => include_str!("../../../changelog/fr-FR.md"),
         Locale::RuRu => include_str!("../../../changelog/ru-RU.md"),
+        Locale::TrTr => include_str!("../../../changelog/tr-TR.md"),
+        Locale::PtBr => include_str!("../../../changelog/pt-BR.md"),
     }
 }
 
