@@ -22,6 +22,7 @@ mod leaks;
 mod list_copy;
 mod lists;
 mod menus;
+mod mirror;
 mod model;
 mod monitors;
 mod motion;
@@ -36,6 +37,7 @@ mod regions;
 mod release_notes;
 mod reorder;
 mod scrollbar;
+use mirror::{PlacedAt, left_to_right, physical};
 mod shift;
 mod star;
 mod state;
@@ -67,6 +69,7 @@ use gpui_kit::*;
 use model::{Row, boolean, number, text, values};
 use prefs::PrefsFileExt as _;
 use serde_json::{Value, json};
+use state::CardError;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -150,6 +153,8 @@ pub(in crate::frontend) enum FrontendAction {
     },
     /// Toggles visibility of a process column.
     ToggleProcessColumn(String),
+    /// Hides a process column; one already hidden stays so.
+    HideProcessColumn(String),
     /// Switches category inside the process-columns dialog.
     ColumnsCategory(String),
     /// Completes and closes onboarding.
@@ -537,6 +542,7 @@ impl Desktop {
                 services: None,
                 startup: None,
                 connections: None,
+                connection_counts: (0, 0, 0),
                 connections_read: 0,
                 owners: Arc::default(),
                 owners_read: 0,
@@ -578,6 +584,7 @@ impl Desktop {
                 sensor_layout: model::SensorFieldMask::default(),
                 clock: Rc::new(RefCell::new(motion::Clock::new(motion::Mode::Off))),
                 entries: RefCell::new(HashMap::new()),
+                preview_count: Cell::new(0),
                 layer: None,
                 active: Rc::new(RefCell::new(HashSet::new())),
                 placements: Rc::new(RefCell::new(HashMap::new())),
