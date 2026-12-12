@@ -21,7 +21,7 @@
 | `disk/volume_probe.rs` | 按盘符隔离的卷映射探测：以 `QueryDosDeviceW` 检测变更，并提供有界并发卷查询 | [盘符的归属](#盘符的归属) |
 | `disk/volumes.rs` | 物理计数接口不支持时读取卷层计数 | [卷层计数](#卷层计数) |
 | `disk_details.rs`、`disk_details/` | 磁盘详情的单次只读查询 | [磁盘详情接口](disk-details.md) |
-| `net.rs` | 网络适配器：`GetIfTable2` 的接口表取吞吐量，`GetAdaptersAddresses` 取地址 | 无 |
+| `net.rs` | 网络适配器：`GetIfTable2` 的接口表取吞吐量与两个方向的链路速度，`GetAdaptersAddresses` 取地址 | 无 |
 | `gpu.rs` | 经 D3DKMT 查询显卡的节点计时、显存和性能数据 | [显卡](#显卡) |
 | `gpu/metadata.rs` | 枚举时读取驱动版本、INF 驱动日期、位置标志和 DirectX 能力 | [显卡](#显卡) |
 | `gpu/power.rs` | 决定每次采样是否访问显卡驱动 | [显卡的电源状态](#显卡的电源状态) |
@@ -180,7 +180,11 @@ CPU 基准速度经 `NtPowerInformation` 读取各活跃处理器组的 `MaxMhz`
 
 ## 显卡厂商库
 
-`vendor_gpu/` 读取 AMD ADL2 PMLog / Overdrive 与 Intel IGCL 的电源域及设备遥测。独立线程从 System32 加载这些库并读取数据，每轮只查询采样线程按 `gpu/power.rs` 的判断指定的适配器。请求队列的容量为 1，最短采集间隔为 500 ms，过期的缓存不进入快照。
+`vendor_gpu/` 读取 AMD ADL2 PMLog / Overdrive 与 Intel IGCL 的电源域及设备遥测。独立线程从 System32 加载这些库并读取数据，每轮只查询采样线程按 `gpu/power.rs` 的判断指定的适配器。请求队列的容量为 2；同一适配器 500 ms 内只读取一次，另一块适配器的查询不占用它的读取。
+
+采样线程按适配器保存厂商读数（`VendorSlot`），空闲适配器在两次查询之间沿用上次读数。答复按所答的请求排序，较早请求的答复不覆盖较新的读数；答复中缺测的项立即生效。再次查询后超过采样间隔的三倍（间隔按 1–30 秒计）仍无答复，或适配器断电、重新枚举时，清除读数。答复是否过期按驱动实际读取的时刻判断：启动与重新枚举时，请求要等厂商库加载完成才被读取。
+
+ADL 按 `ADL2_Adapter_ASICFamilyType_Get` 区分独显与核显，只有确认为独显时才采用板卡或整芯片功耗。查询失败时不记住结果，下次读取时重新查询。
 
 > [!WARNING]
 > `ControlLib.dll` 加载后固定在进程中直至退出，不能卸载：它注册的 ETW 提供程序不随 `ctlClose` 和卸载注销。卸载后一旦有跟踪会话启用该提供程序，系统就会调用已卸载的回调，进程随之崩溃。

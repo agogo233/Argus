@@ -8,6 +8,7 @@ mod charts;
 mod collation;
 mod columns;
 mod command_backend;
+mod crop;
 mod diagnostic_summary;
 mod dialogs;
 mod fixture;
@@ -37,6 +38,7 @@ mod regions;
 mod release_notes;
 mod reorder;
 mod scrollbar;
+mod sensor_hint;
 use mirror::{PlacedAt, left_to_right, physical};
 mod shift;
 mod star;
@@ -163,6 +165,7 @@ pub(in crate::frontend) enum FrontendAction {
     ConfigurePrivilege,
     /// Refreshes SMART/NVMe details for the given disk index.
     RefreshDiskDetails(u64),
+    InspectTab(argus_core::inspector::Kind),
     /// Dispatches a process-watch operation.
     WatchProcess(Value),
     /// Navigates to the Services page and selects a service.

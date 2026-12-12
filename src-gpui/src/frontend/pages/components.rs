@@ -464,14 +464,12 @@ impl Desktop {
                 _ => String::new(),
             };
             let mut only = row(group.into(), group_title, detail, None);
-            // The battery is offered where there is one, or once chosen.
-            if group == "other"
-                && hardware.is_none_or(|h| h.batteries.is_empty())
-                && !chosen
-                    .iter()
-                    .any(|reading| reading.metric == Metric::Battery)
-            {
-                only.metrics.retain(|metric| *metric != Metric::Battery);
+            // Battery metrics are offered where there is a battery, or once chosen.
+            if group == "other" && hardware.is_none_or(|h| h.batteries.is_empty()) {
+                only.metrics.retain(|metric| {
+                    !matches!(metric, Metric::Battery | Metric::BatteryPower)
+                        || chosen.iter().any(|reading| reading.metric == *metric)
+                });
             }
             return vec![only];
         };
@@ -865,6 +863,18 @@ impl Desktop {
                     .into_any_element();
             }
             let name = option_name(metric);
+            // A reading that says why it has no value until the kernel
+            // sensors are on, or mended, says so where it is chosen.
+            let sensors = matches!(
+                metric,
+                Metric::CpuTemperature | Metric::CpuPower | Metric::GpuTemperature
+            ) && self
+                .preview_gauges(&[Reading {
+                    metric,
+                    device: row.device.clone(),
+                }])
+                .first()
+                .is_some_and(|gauge| self.needs_sensors(gauge));
             let anchor_name = format!("{id}-{}-{key}", row.id);
             // A reading the taskbar shows can be named there, and a pair of
             // rates turned the other way up.
@@ -907,7 +917,11 @@ impl Desktop {
                 .text_color(p.ink)
                 .role(Role::CheckBox)
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .accessibility_label(format!("{} {name}", row.title))
+                .accessibility_label(if sensors {
+                    format!("{} {name} {}", row.title, label("common.sensorGap.tag"))
+                } else {
+                    format!("{} {name}", row.title)
+                })
                 .when(!lifted, |option| {
                     option
                         .hover(move |style| style.bg(p.hover))
@@ -915,6 +929,9 @@ impl Desktop {
                 })
                 .child(self.check_box(on, false))
                 .child(div().min_w_0().truncate().child(name))
+                .when(sensors, |option| {
+                    option.child(self.sensor_mark(format!("{anchor_name}-sensors").into()))
+                })
                 .children(controls)
                 .child(record(&list, &row.id, key))
                 .when(test, |option| option.child(anchor(anchor_name)))
@@ -1130,10 +1147,19 @@ impl Desktop {
                     .cursor_grabbing(),
             )
         });
+        let sensors = self.chosen_sensor_bar(
+            match monitor {
+                Monitor::Taskbar => "taskbar-sensors",
+                Monitor::Desktop => "desk-sensors",
+            },
+            chosen,
+            cx,
+        );
         let body = div()
             .relative()
             .flex()
             .flex_col()
+            .children(sensors.map(|bar| div().mb(px(10.)).child(bar)))
             .child(record(id, "", ""))
             .children(blocks)
             .children(raised)
@@ -1466,7 +1492,11 @@ impl Desktop {
                             .bg(p.layer)
                             .overflow_hidden()
                             .p(px(8.))
-                            .child(self.desk_preview(style, window, cx)),
+                            // Cut short below on purpose (`DESK_PREVIEW`).
+                            .child(crate::frontend::crop::partly_shown(
+                                self.desk_preview(style, window, cx),
+                                point(false, true),
+                            )),
                     )
                     .child(style_caption(name, on, p))
                     // Where tests take hold of it.

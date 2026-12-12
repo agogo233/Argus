@@ -32,7 +32,7 @@ pub(in crate::frontend) fn metric_color(metric: Metric, p: Palette) -> Hsla {
         | Metric::GpuFan => p.gpu,
         Metric::Disk | Metric::DiskActive | Metric::DiskTemperature => p.io,
         Metric::Network => p.network,
-        Metric::Battery => p.battery,
+        Metric::Battery | Metric::BatteryPower => p.battery,
         Metric::Uptime => p.muted,
     }
 }
@@ -199,7 +199,7 @@ pub(in crate::frontend) struct Monitors {
     /// The components page shows the choices of a format of one's own.
     pub(in crate::frontend) format_open: bool,
     /// Bytes per second per unit when the cached threshold inputs were filled.
-    pub(in crate::frontend) threshold_rate_scale: Option<f64>,
+    pub(in crate::frontend) threshold_rate_scales: Option<[f64; 2]>,
     /// How wide the thresholds' table is under its card's title, logical
     /// pixels, as last laid out; 0 before (`Desktop::thresholds_compact`).
     pub(in crate::frontend) threshold_width: Rc<Cell<f32>>,
@@ -341,6 +341,7 @@ fn gauges_visually_equal(a: &[Gauge], b: &[Gauge], layout: DeskLayout, style: De
                 .all(|(at, (l, r))| {
                     l.mark == r.mark
                         && l.text == r.text
+                        && l.quiet == r.quiet
                         && l.widest == r.widest
                         && pair_level(left, at) == pair_level(right, at)
                 })
@@ -722,14 +723,21 @@ impl Desktop {
         shown
     }
 
-    /// The gauges of `readings` coloured at once: what a preview shows.
+    /// The gauges of `readings` coloured at once: what a preview shows. A
+    /// value only the kernel sensors give says why it is missing.
     pub(in crate::frontend) fn preview_gauges(&self, readings: &[Reading]) -> Vec<Gauge> {
-        gauges(
+        let mut shown = gauges(
             self.snapshot.as_deref(),
             readings,
             self.bits(),
             &self.held.settings.thresholds,
-        )
+        );
+        argus_view_logic::monitor_projection::mark_sensor_gaps(
+            &mut shown,
+            self.snapshot.as_deref(),
+            self.missing_sensor_gap(),
+        );
+        shown
     }
 
     /// Releases cached taskbar preview bitmaps, DirectWrite preview state, and
@@ -1769,6 +1777,7 @@ mod tests {
                 widest: "100%".into(),
                 value: None,
                 figure: None,
+                quiet: false,
             }],
             fraction,
             bar: fraction.is_some(),
