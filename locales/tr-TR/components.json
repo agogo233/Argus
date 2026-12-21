@@ -34,6 +34,7 @@
     "show": {
       "title": "Sistem tepsisi simgesini göster",
       "desc": "Kapalıyken Argus arka planda çalışmaya devam eder; örnekleme, geçmiş ve kurallar sürer.",
+      "exits": "Simgeyi gizlemek örneklemeyi, geçmişi ve kuralları etkilemez. Pencere kapatıldığında Argus arka planda kalmaz, kapanır.",
       "onlyRelaunch": "Genel kısayol, görev çubuğu izleyicisi ve masaüstü izleyicisi kapalı: pencere kapatıldıktan sonra yalnızca Argus yeniden başlatılarak açılabilir."
     },
     "hide": {
@@ -276,8 +277,9 @@
     },
     "style": {
       "title": "Stil",
-      "desc": "Eğriler, kapsüller ve büyük rakamlar iki satır metin için yer ister; daha alçak bir görev çubuğunda etiket olarak gösterilirler.",
+      "desc": "Eğriler, iki satır eğri, kapsüller ve büyük rakamlar iki satır metin için yer ister; daha alçak bir görev çubuğunda etiket olarak gösterilirler.",
       "labels": "Etiketler",
+      "graphs": "İki satır eğri",
       "curves": "Eğriler",
       "capsules": "Kapsüller",
       "figures": "Büyük rakamlar"

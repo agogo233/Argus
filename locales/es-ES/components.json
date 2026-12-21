@@ -34,6 +34,7 @@
     "show": {
       "title": "Mostrar el icono de la bandeja",
       "desc": "Desactivado, Argus sigue ejecutándose en segundo plano; el muestreo, el historial y las reglas continúan.",
+      "exits": "Ocultar el icono no afecta al muestreo, el historial ni las reglas. Al cerrar la ventana, Argus se cierra en lugar de seguir en segundo plano.",
       "onlyRelaunch": "El atajo global, el monitor en la barra de tareas y el monitor de escritorio están desactivados: tras cerrar la ventana, solo se podrá abrir iniciando Argus de nuevo."
     },
     "hide": {
@@ -276,8 +277,9 @@
     },
     "style": {
       "title": "Estilo",
-      "desc": "Las curvas, las cápsulas y las cifras grandes necesitan espacio para dos filas de texto; en una barra de tareas más baja se muestran como etiquetas.",
+      "desc": "Las curvas, las curvas en dos filas, las cápsulas y las cifras grandes necesitan espacio para dos filas de texto; en una barra de tareas más baja se muestran como etiquetas.",
       "labels": "Etiquetas",
+      "graphs": "Curvas en dos filas",
       "curves": "Curvas",
       "capsules": "Cápsulas",
       "figures": "Cifras grandes"
