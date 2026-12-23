@@ -1,4 +1,5 @@
 use super::*;
+mod close_quit;
 mod file_lock;
 mod frame;
 pub(in crate::frontend) mod hide_tray;
@@ -10,6 +11,7 @@ mod process_actions;
 mod run_task;
 mod scrim;
 mod service_actions;
+mod support_report;
 mod toasts;
 
 pub(super) use frame::{Ask, DialogFrame, Modal, ModalKind};
@@ -398,8 +400,18 @@ impl Desktop {
                 label("components.tray.hide.body"),
                 Some((label("components.tray.hide.confirm"), false)),
             ),
+            "closeQuit" => (
+                label("components.tray.closeQuit.title"),
+                label(close_quit::body_key(&args)),
+                Some((label("components.tray.closeQuit.keep"), false)),
+            ),
             "portableCleanup" => (
                 label("settings.portableCleanup.dialogTitle"),
+                String::new(),
+                None,
+            ),
+            "hardwareSupport" => (
+                label("settings.hardwareSupport.report"),
                 String::new(),
                 None,
             ),
@@ -712,7 +724,10 @@ impl Desktop {
             | ModalKind::WhatsNew => self.close_overlay(window, cx),
             ModalKind::HistoryRange => self.history_picker_apply(window, cx),
             ModalKind::Fonts => self.apply_font_pick(window, cx),
-            ModalKind::FileLock | ModalKind::Update | ModalKind::Inspector => {}
+            ModalKind::FileLock
+            | ModalKind::Update
+            | ModalKind::Inspector
+            | ModalKind::HardwareSupport => {}
             _ => self.act(FrontendAction::Confirm, window, cx),
         }
     }
@@ -764,6 +779,11 @@ impl Desktop {
             ModalKind::SignOut => {
                 self.close_overlay(window, cx);
                 self.sign_out_user(args.clone(), window, cx);
+                return;
+            }
+            ModalKind::CloseQuit => {
+                self.close_overlay(window, cx);
+                self.keep_running(window, cx);
                 return;
             }
             ModalKind::HideTray => {

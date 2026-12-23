@@ -35,6 +35,13 @@ pub(in crate::frontend) struct ProcessChromeMeasurement {
 /// details pane sizing, process icons, and window picker tracking.
 pub(in crate::frontend) struct ProcessPageState {
     pub view: ProcessView,
+    /// What the distribution view shows when that view is chosen.
+    pub treemap_mode: TreemapMode,
+    /// The distribution view's box, as last laid out.
+    pub treemap_area: Rc<Cell<Size<Pixels>>>,
+    /// The block under the pointer, by its panel and key: kept by the block's
+    /// own hover, so that it survives a sample reordering the blocks.
+    pub treemap_hovered: Rc<RefCell<Option<String>>>,
     /// The order of each list page, the process list's among them.
     pub sorts: tables::Sorts,
     pub query: String,
@@ -190,6 +197,7 @@ pub(in crate::frontend) struct ChartRuntime {
     pub clock: Rc<RefCell<motion::Clock>>,
     pub entries: RefCell<HashMap<String, charts::ChartEntry>>,
     pub preview_count: Cell<usize>,
+    pub page_reclaim: Option<Task<()>>,
     pub layer: Option<Entity<charts::ChartLayer>>,
     pub active: Rc<RefCell<HashSet<String>>>,
     pub placements: charts::Placements,
@@ -279,9 +287,14 @@ pub(in crate::frontend) struct NavigationChromeState {
     pub system_motion: Option<bool>,
     pub ticks: u64,
     pub located: Option<(String, Instant)>,
+    /// Whether the settings card of the marks beside names shows its switches.
+    pub name_marks_open: bool,
     pub focus_rule: Option<(String, Instant)>,
     /// Page epoch when the About page last polled privileged service status.
     pub about_epoch: Option<u64>,
+    /// A check for updates asked for on the About page, followed until its
+    /// outcome is told.
+    pub update_check: pages::UpdateCheck,
     /// Page epoch when Settings last polled history usage and taskmgr status.
     pub settings_epoch: Option<u64>,
 }
@@ -311,6 +324,8 @@ pub(in crate::frontend) struct OverlayModalState {
     /// Top dialog fading out: `(id, started_at, cancelled)`.
     pub dialog_leaving: Option<(u64, Instant, bool)>,
     pub dialog_follow: Option<Instant>,
+    /// The support report as last built, with what it was built from.
+    pub support_preview: RefCell<Option<((u64, u32), SharedString)>>,
     /// Release versions toggled opposite to their default open/closed fold state.
     pub release_folds: Vec<String>,
     pub release_heights: Rc<RefCell<HashMap<SharedString, Pixels>>>,

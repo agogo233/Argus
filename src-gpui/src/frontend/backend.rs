@@ -486,6 +486,7 @@ impl Desktop {
                 HostEvent::UpdateStatus(status) => {
                     changed |= self.held.updates.get() != Some(&status);
                     self.held.updates = held::Heard::Told(status);
+                    self.follow_update_check(window, cx);
                     self.refresh_tray(cx);
                 }
                 HostEvent::ThemeChanged { dark } => {
@@ -502,6 +503,7 @@ impl Desktop {
                 HostEvent::Restored(info) => self.restored(&info, window, cx),
                 HostEvent::HotkeyChanged => self.hotkey_changed(window, cx),
                 HostEvent::ShowUpdate => self.open_dialog("update", json!({}), window, cx),
+                HostEvent::CloseQuits(monitors) => self.close_quits(monitors, window, cx),
                 HostEvent::TrayPanel(anchor) => {
                     self.tray_flyout(super::tray::Kind::Panel, anchor, window, cx)
                 }
@@ -662,13 +664,7 @@ impl Desktop {
         if self.snapshot.is_some() && !self.first_frame {
             self.first_frame = true;
             self.first_frame_at = Some(Instant::now());
-            // Keep the crash marker through a full rendering turn. A failure
-            // in a native presentation provider can bypass Rust unwinding.
-            window.on_next_frame(|window, _| {
-                window.on_next_frame(|_, _| {
-                    smol::spawn(smol::unblock(crate::graphics_startup::finish)).detach();
-                });
-            });
+            crate::graphics_startup::first_snapshot(window);
             // An administrator start counts as succeeded once data is on screen.
             crate::admin::painted();
             if self.host.app().task_manager_start || self.task_manager.pending {
@@ -1224,6 +1220,37 @@ impl Desktop {
         }
         tr!("app.failed")
     }
+    /// Replacing the task cancels the timer on the next page change.
+    /// Never trim the working set of a visible window.
+    fn schedule_page_reclaim(&mut self, cx: &mut Context<Self>) {
+        self.charts.page_reclaim = None;
+        let left_history = (self.nav.page == Page::History).then(Instant::now);
+        if left_history.is_none() && self.nav.page != Page::Performance {
+            return;
+        }
+        self.charts.page_reclaim = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            if this
+                .read_with(cx, |this, _| {
+                    if this.nav.page != Page::Performance {
+                        this.release_inactive_charts();
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+            cx.background_executor()
+                .spawn(async move {
+                    if let Some(cutoff) = left_history {
+                        argus_core::history::release_indexes_before(cutoff);
+                    }
+                    crate::memory_pressure::decommit_unused_heaps();
+                })
+                .await;
+        }));
+    }
+
     pub(in crate::frontend) fn act(
         &mut self,
         action: FrontendAction,
@@ -1253,8 +1280,19 @@ impl Desktop {
             }
             FrontendAction::Page(page) => {
                 self.process.details_hold = None;
+                self.process.treemap_hovered.take();
                 if self.nav.page != page {
                     self.nav.page_epoch = self.nav.page_epoch.wrapping_add(1);
+                    if self.nav.page == Page::History {
+                        // Release the table's cached trend pixels and atlas tiles
+                        // before the next page starts painting its own trends.
+                        charts::release_sparklines(window);
+                        if self.options.fixture.is_none() {
+                            self.perf.history.release_unused_answers();
+                            self.perf.history_parked.release_unused_answers();
+                        }
+                    }
+                    self.schedule_page_reclaim(cx);
                     self.nav.page_direction =
                         (page.index() as f32 - self.nav.page.index() as f32).signum();
                     self.nav.page_switched = Instant::now();
@@ -1314,9 +1352,22 @@ impl Desktop {
             }
             FrontendAction::View(view) => {
                 self.release_details(cx);
+                self.process.treemap_hovered.take();
                 self.process.view = view;
+                // Rows picked together in another view drop in one that
+                // picks a row at a time: the selected row stays, alone.
+                if !view.picks_together() {
+                    let focus = self.process_focus().map(str::to_owned);
+                    self.end_picks(focus.as_deref());
+                }
                 self.prefs.set("view", view);
                 self.rebuild_rows(false, cx);
+            }
+            FrontendAction::TreemapMode(mode) => {
+                self.process.treemap_hovered.take();
+                self.process.treemap_mode = mode;
+                self.prefs.set("treemapMode", mode);
+                cx.notify();
             }
             FrontendAction::ConnectionView(view) => {
                 self.net_lists.connection_view = view;
@@ -1556,6 +1607,9 @@ impl Desktop {
             FrontendAction::CopyPicked(details) => self.copy_picked(details, window, cx),
             FrontendAction::SelectedDialog(kind) => self.open_selected_action(kind, window, cx),
             FrontendAction::ExportTableCsv => self.export_table_csv(window, cx),
+            FrontendAction::History(command @ pages::history::Command::Range(_)) => {
+                return self.history_command(command, window, cx);
+            }
             FrontendAction::History(command) => self.history_command(command, window, cx),
             FrontendAction::CloseOverlay => self.close_overlay(window, cx),
             FrontendAction::Confirm => self.confirm_dialog(window, cx),
@@ -1740,8 +1794,13 @@ impl Desktop {
                 let key = row.key.clone();
                 // Keyboard moves select; they never toggle the selection off.
                 // With Shift they take the rows from the anchor on the process
-                // list, with Ctrl too besides those picked.
-                let action = if m.shift && self.nav.page == Page::Processes {
+                // list, with Ctrl too besides those picked; in the
+                // distribution view, which picks a row at a time, they move
+                // as the arrow alone does.
+                let action = if m.shift
+                    && self.nav.page == Page::Processes
+                    && self.process.view.picks_together()
+                {
                     FrontendAction::Pick(picks::Pick::Range(key.clone(), m.control))
                 } else {
                     FrontendAction::Select(key.clone())
@@ -1802,8 +1861,10 @@ impl Desktop {
             return;
         }
         // Ctrl+A picks every row the process list shows, unless text is
-        // selected, as Ctrl+C below leaves that to the window.
+        // selected, as Ctrl+C below leaves that to the window. The
+        // distribution view picks a row at a time.
         if self.nav.page == Page::Processes
+            && self.process.view.picks_together()
             && key == "a"
             && m.control
             && !m.shift

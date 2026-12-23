@@ -305,7 +305,6 @@
     },
     "background": {
       "error": "無法儲存重新整理間隔：{error}",
-      "desc": "間隔越長，背景負荷越低，但新處理程序規則與歷史取樣也會相應延後。",
       "fastHint": "短於 5 秒會增加背景 CPU 使用率與耗電。"
     },
     "releaseHidden": {
@@ -609,6 +608,7 @@
       "standard": "標準權限",
       "sampleTime": "快照時間（UTC）",
       "cpuCores": "CPU 核心 / 執行緒",
+      "board": "主機板與 BIOS",
       "display": "目前顯示器解析度",
       "window": "視窗用戶區",
       "systemScale": "系統縮放",
@@ -622,7 +622,7 @@
     "discord": {
       "title": "官方 Discord 伺服器",
       "join": "加入伺服器",
-      "link": "Discord 邀請連結"
+      "link": " Discord 邀請連結"
     }
   },
   "sensors": {
@@ -727,14 +727,14 @@
       "desc": "在 AI 用戶端的 MCP 設定中新增以下命令（stdio）。用戶端讀取資料時 Argus 需保持執行。",
       "copyConfig": "複製設定",
       "copyCommand": "複製命令",
-      "config": "MCP 設定",
+      "config": " MCP 設定",
       "command": "啟動命令"
     },
     "prompt": {
       "title": "交給 AI 設定",
       "desc": "複製以下指令，傳送給可執行命令或編輯檔案的 AI 用戶端，由其將 Argus 寫入自身的 MCP 設定。",
       "copy": "複製指令",
-      "what": "AI 指令",
+      "what": " AI 指令",
       "text": "請將 Argus 新增為本機的 MCP 伺服器（名稱 argus，傳輸方式 stdio，命令 `{program}`，參數 `{args}`），寫入目前 AI 用戶端的 MCP 設定，並說明如何重新載入使其生效。"
     }
   },
@@ -797,12 +797,14 @@
     "open": "清理系統元件",
     "dialogTitle": "清理免安裝版系統元件",
     "dialogLead": "將按安全順序還原並移除已啟用的系統項目（涉及管理員項目時會請求一次授權）：",
+    "sharedScope": "工作管理員取代與特殊權限服務作用於整部電腦，由其他帳戶或安裝版 Argus 啟用的也會一併移除；以系統管理員身分執行與登入 Windows 時啟動只清理目前帳戶的設定。",
     "statusWillRestore": "將還原為 Windows 工作管理員",
     "statusWillUninstall": "將停止並移除服務與受保護檔案",
     "statusWillRemove": "將移除",
     "statusDeletePending": "正在等待系統完成移除",
     "statusNotEnabled": "未啟用",
     "statusChecking": "正在檢查…",
+    "statusUnknown": "無法確認",
     "pawnioNote": "共用驅動程式 PawnIO 不會隨此操作解除安裝；如無其他軟體使用，可在 Windows 的「設定 → 應用程式」中單獨解除安裝。",
     "openApps": "開啟應用程式設定",
     "deleteData": "同時刪除設定、歷史記錄與診斷日誌",
@@ -815,8 +817,51 @@
     "doneCopyLocked": "背景服務、排程工作與工作管理員取代均已移除；目前處理程序佔用的受保護複本已安排在下次重新啟動 Windows 時自動刪除。現在可以結束並刪除免安裝版程式檔案。",
     "doneDataLeft": "以下資料夾仍有檔案被佔用，結束 Argus 後可手動刪除：{paths}",
     "nothingToClean": "目前沒有需要清理的系統元件，結束後可直接刪除程式檔案。",
+    "uncertain": "部分系統元件的狀態未能確認。刪除程式檔案前請先執行清理，清理時會重新檢查並移除仍啟用的項目。",
     "revealAndQuit": "開啟程式位置並結束",
     "quitOnly": "僅結束 Argus",
     "failed": "未能完成清理：{error}"
+  },
+  "nameMarks": {
+    "title": "名稱旁的標記",
+    "desc": "在處理程序頁與歷程記錄頁的名稱後標出程式的狀態與特徵。",
+    "hung": "視窗沒有回應",
+    "hungDesc": "處理程序的視窗停止回應時標出；已暫停的處理程序不標。",
+    "x86": "32 位元程式",
+    "elevated": "以系統管理員身分執行",
+    "elevatedDesc": "只標出使用者工作階段中的非系統處理程序。",
+    "signature": "數位簽章",
+    "signatureDesc": "標出未簽署或簽章無效的程式。關閉後，只在顯示「數位簽章」欄或檢視詳細資訊時驗證。",
+    "summary": "已開啟 {on}/{total} 項"
+  },
+  "hardwareSupport": {
+    "title": "硬體支援",
+    "none": "未發現尚未支援的硬體。",
+    "found": "尚未支援：{items}",
+    "idle": "核心感測器連線後，才能識別尚未支援的處理器、主機板與記憶體。",
+    "disks": "磁碟在開啟其詳細資料頁後識別。",
+    "view": "檢視",
+    "submit": "提交支援資料",
+    "table": "此處理器的擴充感測器尚未支援（{version}），缺少功耗上限、供電與記憶體頻率等讀數，其他讀數不受影響。",
+    "tableModel": "擴充感測器（{version}）僅在其他型號的處理器上核對過，此型號尚未支援。缺少功耗上限、供電與記憶體頻率等讀數，其他讀數不受影響。",
+    "vendor": "暫不支援此廠商的處理器，溫度與電壓等讀數無法使用。",
+    "module": "海光處理器的溫度與電壓等讀數無法使用：所需的 PawnIO 驅動模組目前只支援 AMD 處理器。",
+    "family": "暫不支援此系列的處理器，溫度與電壓等讀數無法使用。",
+    "sockets": "暫不支援多處理器系統，溫度與電壓等讀數無法使用。",
+    "boardChip": "主機板的感測器晶片尚未支援（{id}），缺少主機板風扇轉速，其他讀數不受影響。",
+    "memory": "此平台的記憶體控制器尚未支援（{kind}），缺少記憶體時序，其他讀數不受影響。",
+    "disk": "此固態硬碟的型號尚未支援（{model}），缺少剩餘壽命與累計讀寫等統計，SMART 屬性仍可檢視。",
+    "usbBridge": "此 USB 磁碟的橋接晶片尚未支援（{id}），無法讀取硬碟的健康資訊。",
+    "intro": "以下是報告的全部內容，不含序號、帳戶名稱與路徑。Argus 不會自動上傳，請複製報告並貼到 GitHub 表單。",
+    "load": "在高負載時重新取樣一次，報告會同時保留閒置與負載兩組資料，更便於核對。",
+    "sampling": "正在取樣…",
+    "resample": "重新取樣",
+    "copy": "複製報告",
+    "open": "前往 GitHub 提交",
+    "report": "硬體支援報告",
+    "updateService": "特殊權限服務與 Argus 的版本不一致，請先在「設定 → 權限」中更新服務。",
+    "updateArgus": "有可用的新版本，可能已支援此硬體，請先更新 Argus。",
+    "sampleMissing": "報告未包含感測器的原始資料，仍可提交。",
+    "sampleBusy": "兩次取樣需間隔 10 秒，請稍後再試。"
   }
 }

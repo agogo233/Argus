@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use argus_app::commands::{AppInfo, HistoryUsageView};
+use argus_core::Signature;
 use argus_core::details::ProcessDetails;
 use argus_core::filelock::LockReport;
 use argus_core::hardware::disk_details::DiskDetails;
@@ -137,9 +138,14 @@ pub(in crate::frontend) struct Held {
     /// Each process's details, by the key of its row: those asked for
     /// lately, as the details pane drops the rest (`details_track`).
     pub(in crate::frontend) details: HashMap<String, ProcessDetails>,
+    /// The signatures asked for beside them, kept as long.
+    pub(in crate::frontend) signatures: HashMap<String, Signature>,
     pub(in crate::frontend) inspector: Option<std::sync::Arc<argus_core::inspector::Report>>,
     /// Each disk's details, by its index.
     pub(in crate::frontend) disk_details: HashMap<u64, DiskDetails>,
+    /// What the support report samples, kept until the program ends: one
+    /// taken at idle waits for one under load.
+    pub(in crate::frontend) smu_samples: argus_view_logic::hardware_report::Samples,
 }
 
 impl Held {
@@ -164,7 +170,9 @@ impl Held {
             history_events: Heard::NotYet,
             history_given: GivenHistory::default(),
             details: HashMap::new(),
+            signatures: HashMap::new(),
             disk_details: HashMap::new(),
+            smu_samples: Default::default(),
         }
     }
 
@@ -240,11 +248,17 @@ impl Held {
             (Answer::Details(key), AppReply::ProcessDetails(told)) => {
                 self.details.insert(key.clone(), told.clone());
             }
+            (Answer::Signature(key), AppReply::Signature(told)) => {
+                self.signatures.insert(key.clone(), told.clone());
+            }
             (Answer::Inspector, AppReply::Inspection(told)) => {
                 self.inspector = Some(std::sync::Arc::new(told.clone()));
             }
             (Answer::DiskDetails(index), AppReply::DiskDetails(told)) => {
                 self.disk_details.insert(*index, (**told).clone());
+            }
+            (Answer::SmuSample, AppReply::SmuTableSample(told)) => {
+                self.smu_samples.add((**told).clone());
             }
             _ => return false,
         }
@@ -271,12 +285,16 @@ impl Held {
             Answer::Details(key) => {
                 self.details.remove(key);
             }
+            Answer::Signature(key) => {
+                self.signatures.remove(key);
+            }
             Answer::Inspector => {
                 self.inspector = None;
             }
             Answer::DiskDetails(index) => {
                 self.disk_details.remove(index);
             }
+            Answer::SmuSample => self.smu_samples = Default::default(),
             _ => {}
         }
     }
@@ -307,8 +325,10 @@ impl Held {
             Answer::HistoryTable => given.table.is_some(),
             Answer::HistoryRange => given.range.came(),
             Answer::Details(key) => self.details.contains_key(key),
+            Answer::Signature(key) => self.signatures.contains_key(key),
             Answer::Inspector => self.inspector.is_some(),
             Answer::DiskDetails(index) => self.disk_details.contains_key(index),
+            Answer::SmuSample => self.smu_samples.last().is_some(),
             _ => false,
         }
     }
@@ -328,6 +348,7 @@ impl Held {
                 task_manager: false,
                 portable: false,
                 kernel_sensors_supported: false,
+                board: Default::default(),
             },
         )
     }

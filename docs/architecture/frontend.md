@@ -67,6 +67,8 @@
 
 行重建后只保留仍显示的行（`Desktop::follow_picks`），批量操作的进程按 PID 与创建时间去重，再逐个执行。桌面把选中行同步回表格组件时按顺序记下行号（`NativeTable::echo`），组件随后报告的选中事件逐一认领，不当作新的单击。
 
+分布视图的行还包括图上没有单独图块的行，如零占用或并入“其他”的程序，以及搜索展开的子进程。因此 `ProcessView::picks_together` 对该视图为假，`Desktop::picking` 恒为假，批量操作只作用于选中行。切换到该视图时只保留选中行；在该视图中，`Desktop::pick` 与 Ctrl+A 不再多选，按住 Shift 的方向键与单独的方向键相同。
+
 ### 服务、启动项与连接的行
 
 `lists` 生成服务、启动项与连接的表格行。连接数据每两秒读取一次，进程名称和图标来自采样。
@@ -98,6 +100,8 @@ System Informer 使用 Windows 签名，未启用签名查询时按 Microsoft �
 | `services.filter` | 服务按状态的筛选条件 |
 | `connections.filter` | 连接按状态的筛选条件 |
 | `connections.protocolFilter` | 连接按协议的筛选条件 |
+| `view` | 进程页的视图：`apps`、`tree`、`list` 或 `treemap` |
+| `treemapMode` | 分布视图的度量：`cpu`、`memory`、`sideBySide` 或 `stacked` |
 | `connectionView` | 连接页的视图：`list`，或按应用分组的 `apps` |
 | `openedConnectionApps` | 按应用视图中展开的分组 |
 | `processes.featured`、`processes.featuredOnly` | 关注的进程列表，以及是否仅显示关注的进程 |
