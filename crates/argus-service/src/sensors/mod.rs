@@ -79,6 +79,15 @@ impl SensorMonitor {
             .unwrap_or_else(|| CpuSensors::unavailable(SensorState::Pending))
     }
 
+    pub fn table_reference(
+        &self,
+        at: Instant,
+        tolerance: Duration,
+    ) -> Option<(Instant, CpuSensors)> {
+        let (completed, frame) = self.reader.near(at, tolerance)?;
+        Some((completed, (*frame).clone()))
+    }
+
     pub fn shutdown(&self) {
         if let Some(worker) = self.memory.as_ref().and_then(|slot| slot.get()) {
             worker.stop();
@@ -422,7 +431,7 @@ impl SensorClient {
                         None => c3_ok = false,
                     }
                 }
-                let avg = |sum: f32, ok: bool| (count > 0 && ok).then(|| sum / count as f32);
+                let avg = |sum: f32, ok: bool| (count > 0 && ok).then_some(sum / count as f32);
                 core.os_c1_percent = avg(c1_sum, c1_ok);
                 core.os_c2_percent = avg(c2_sum, c2_ok);
                 core.os_c3_percent = avg(c3_sum, c3_ok);
