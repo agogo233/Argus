@@ -20,6 +20,7 @@ import { DownloadButton } from "@/components/site/DownloadButton";
 import { Icon, type IconName } from "@/components/site/Icon";
 import { SiteFrame } from "@/components/site/SiteFrame";
 import { SiteLink } from "@/components/site/SiteLink";
+import { SourceNotice } from "@/components/site/SourceNotice";
 import { differences, docs, docsEn, fastest, latency, latencySets, questions } from "@/lib/home-content";
 import { pageMetadata } from "@/lib/page";
 import { about, docsBaseFor, localized, mebibytes, origin, releases, site, softwareSchema, text, type Language } from "@/lib/site";
@@ -282,6 +283,7 @@ export function Home({ lang, demo }: { lang: Language; demo: ReactNode }) {
               </p>
             </div>
           </div>
+          <SourceNotice lang={lang} />
         </div>
         {/* A Windows desktop at the width of the page, drawn at the scale a
             1920 × 1080 one has on a wide screen (home.css, .stage); the window
